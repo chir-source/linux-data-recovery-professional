@@ -1,0 +1,9 @@
+linux-data-recovery-professional (0.1.0) stable; urgency=medium
+
+  * First release: quick scan (FAT/exFAT/NTFS/ext4), deep scan and file
+    carving, partition recovery, disk imaging (built-in and ddrescue),
+    SMART details, filesystem metadata, hex viewer, duplicate detection,
+    preview and filters, session history.
+  * Sources are opened read-only; recovery never writes to the source.
+
+ -- Sathi Patra <sathi@localhost>  Tue, 08 Dec 2026 00:00:00 +0530

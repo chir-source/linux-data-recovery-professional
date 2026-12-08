@@ -1,0 +1,12 @@
+[package]
+name = "ldr-scanner"
+version = "0.2.0"
+edition = "2021"
+description = "Performance-critical scanning and carving core for Linux Data Recovery Professional"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false

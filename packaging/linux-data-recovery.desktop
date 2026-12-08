@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Data Recovery Professional
+Comment=Recover deleted files from FAT, exFAT, NTFS and ext4 drives
+Exec=linux-data-recovery
+Icon=linux-data-recovery
+Terminal=false
+Categories=Utility;System;Filesystem;
+Keywords=recovery;undelete;forensics;disk;partition;
+StartupWMClass=linux-data-recovery

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Linux Data Recovery Professional icon: a hard drive under a
+     magnifying glass. Drawn by hand for the .deb / desktop file. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- rounded-square background -->
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="#2b3a55"/>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="none" stroke="#4a6285" stroke-width="4"/>
+  <!-- hard drive body -->
+  <rect x="44" y="62" width="168" height="104" rx="14" fill="#dfe6ee"/>
+  <rect x="44" y="62" width="168" height="104" rx="14" fill="none" stroke="#9fb0c3" stroke-width="3"/>
+  <!-- platter -->
+  <circle cx="118" cy="114" r="34" fill="#ffffff" stroke="#9fb0c3" stroke-width="3"/>
+  <circle cx="118" cy="114" r="14" fill="#cdd8e4"/>
+  <circle cx="118" cy="114" r="4" fill="#5b7288"/>
+  <!-- read/write arm -->
+  <rect x="150" y="104" width="42" height="10" rx="5" fill="#5b7288" transform="rotate(-18 150 109)"/>
+  <!-- activity LED -->
+  <circle cx="58" cy="150" r="6" fill="#3fae6a"/>
+  <!-- magnifying glass -->
+  <circle cx="168" cy="168" r="40" fill="#ffffff" fill-opacity="0.28" stroke="#f5b942" stroke-width="10"/>
+  <line x1="196" y1="196" x2="224" y2="224" stroke="#f5b942" stroke-width="12" stroke-linecap="round"/>
+</svg>

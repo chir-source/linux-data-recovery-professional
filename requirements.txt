@@ -1,0 +1,6 @@
+# Pinned development/runtime dependencies (Python 3.12, Linux Mint 22 / Ubuntu 24.04)
+PySide6==6.9.2
+PySide6_Addons==6.9.2
+PySide6_Essentials==6.9.2
+shiboken6==6.9.2
+pytest==8.3.4

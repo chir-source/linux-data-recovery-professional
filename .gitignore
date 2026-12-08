@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Rust
+scanner/target/
+scanner/Cargo.lock
+
+# Qt
+*.user
+
+# App data (created at runtime, never committed)
+sessions.db*
+*.log
+
+# Test artefacts — disk images are built by script, never committed
+tests/images/
+*.img
+*.dd
+
+# Packaging output (built by script, never committed)
+packaging/*.deb
+packaging/*.AppImage
+packaging/vendor/
+packaging/deb-root/
+packaging/AppDir/
+packaging/icons/*.png
+# The icon source is committed; the PNGs are rendered at build time
+# by packaging/render-icons.sh.
+
+# Test caches
+.pytest_cache/
+.pytest-tmp/
+dist/
+build/
