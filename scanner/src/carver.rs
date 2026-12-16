@@ -23,14 +23,33 @@
 //! cap-sized file the scan advances one sector, so a real file hiding
 //! behind a capped one can still be found.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
+use std::time::Instant;
 
 use crate::signatures::{
-    find_eocd, find_forward, identify_at, read_u16, read_u32, read_u32_be, read_u64, refine,
-    Confidence, Format, SizeMethod, OVERLAP, SCAN_CHUNK,
+    find_forward, identify_at, read_u16, read_u32, read_u32_be, read_u64, refine, Confidence,
+    Format, SizeMethod, OVERLAP, SCAN_CHUNK,
 };
+
+/// Memo of one forward search: the first match at or after `from`
+/// (searching up to `until`), or None if there is no match before
+/// `until`. Candidates arrive in (almost) increasing offset order, so
+/// one memo per search kind turns thousands of overlapping
+/// re-searches of the same region into O(1) lookups. Without this, a
+/// region full of false ZIP/PDF headers made every candidate re-read
+/// up to 512 MiB looking for a footer/EOCD that does not exist, and
+/// the scan appeared hung inside one 1 MiB chunk (v0.1.1, real Mint
+/// PC: stuck at 41.0 MiB of a 279 GiB partition for 30 minutes).
+#[derive(Debug, Clone, Copy)]
+struct SearchMemo {
+    from: u64,
+    until: u64,
+    result: Option<u64>,
+}
 
 pub const SECTOR: u64 = 512;
 pub const CAP_SIZE: u64 = 64 * 1024 * 1024;
@@ -48,11 +67,71 @@ pub struct Carver {
     pub max_file_size: u64,
     pub formats: Vec<String>, // empty = all
     pub cap_size: u64,
+    /// Forward-search memos, keyed by search kind ("eocd",
+    /// "footer:pdf", "strong", ...). Interior mutability because
+    /// determine_size takes &self; the scanner is single-threaded.
+    search_cache: RefCell<HashMap<&'static str, SearchMemo>>,
 }
 
 impl Default for Carver {
     fn default() -> Self {
-        Carver { max_file_size: 512 * 1024 * 1024, formats: Vec::new(), cap_size: CAP_SIZE }
+        Carver::new(512 * 1024 * 1024, Vec::new(), CAP_SIZE)
+    }
+}
+
+impl Carver {
+    pub fn new(max_file_size: u64, formats: Vec<String>, cap_size: u64) -> Self {
+        Carver {
+            max_file_size,
+            formats,
+            cap_size,
+            search_cache: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// First match of a forward search in [from, until), memoised.
+    /// `search` runs only when the memo cannot answer: a memoised
+    /// first-match at/after an earlier `from` is also the first match
+    /// at/after any later `from` up to it, and a memoised "no match
+    /// before until" covers every sub-range.
+    fn cached_search<F: FnOnce() -> Option<u64>>(
+        &self,
+        key: &'static str,
+        from: u64,
+        until: u64,
+        search: F,
+    ) -> Option<u64> {
+        if from >= until {
+            return None;
+        }
+        if let Some(memo) = self.search_cache.borrow().get(key) {
+            if memo.from <= from {
+                match memo.result {
+                    Some(r) if r >= from => {
+                        return if r < until { Some(r) } else { None };
+                    }
+                    None if until <= memo.until => return None,
+                    _ => {}
+                }
+            }
+        }
+        let result = search();
+        self.search_cache
+            .borrow_mut()
+            .insert(key, SearchMemo { from, until, result });
+        result
+    }
+
+    /// Memoised needle search (footer markers, ZIP EOCD signature).
+    fn find_cached(
+        &self,
+        key: &'static str,
+        probe: &File,
+        from: u64,
+        until: u64,
+        needle: &'static [u8],
+    ) -> Option<u64> {
+        self.cached_search(key, from, until, || find_forward(probe, from, until, needle))
     }
 }
 
@@ -107,6 +186,105 @@ impl Carver {
                     return (0, Confidence::Low, "not-a-bmp");
                 }
             }
+            "zip" | "docx" | "xlsx" | "pptx" => {
+                // Local file header sanity: a bare PK\x03\x04 occurs
+                // constantly inside compressed data. Real headers have
+                // a plausible version/method and a printable filename.
+                let mut hdr = [0u8; 30];
+                if probe.read_at(&mut hdr, start).unwrap_or(0) != 30 {
+                    return (0, Confidence::Low, "short-read");
+                }
+                let version = u16::from_le_bytes([hdr[4], hdr[5]]);
+                let method = u16::from_le_bytes([hdr[8], hdr[9]]);
+                let name_len = u16::from_le_bytes([hdr[26], hdr[27]]) as u64;
+                let extra_len = u16::from_le_bytes([hdr[28], hdr[29]]) as u64;
+                // DOS date: bits 5-8 month, 0-4 day (0 = unset).
+                let dos_date = u16::from_le_bytes([hdr[12], hdr[13]]);
+                let (month, day) = ((dos_date >> 5) & 0x0F, dos_date & 0x1F);
+                if version > 63
+                    || !matches!(method, 0 | 8 | 9 | 12 | 14 | 93 | 95 | 99)
+                    || name_len == 0
+                    || name_len > 4096
+                    || extra_len > 65536
+                    || start + 30 + name_len + extra_len > limit
+                    || (dos_date != 0 && !(1..=12).contains(&month))
+                    || (dos_date != 0 && !(1..=31).contains(&day))
+                {
+                    return (0, Confidence::Low, "not-a-zip");
+                }
+                let mut name = vec![0u8; name_len as usize];
+                if probe.read_at(&mut name, start + 30).unwrap_or(0) != name.len()
+                    || name.iter().any(|&b| b == 0 || (b < 0x20 && b != 0x09))
+                {
+                    return (0, Confidence::Low, "not-a-zip");
+                }
+            }
+            "pdf" => {
+                // "%PDF-" must be followed by a version like "1.7".
+                let mut v = [0u8; 3];
+                if probe.read_at(&mut v, start + 5).unwrap_or(0) != 3
+                    || !v[0].is_ascii_digit()
+                    || v[1] != b'.'
+                    || !v[2].is_ascii_digit()
+                {
+                    return (0, Confidence::Low, "not-a-pdf");
+                }
+            }
+            "png" => {
+                // First chunk must be IHDR with length 13.
+                let mut b = [0u8; 8];
+                if probe.read_at(&mut b, start + 8).unwrap_or(0) != 8
+                    || b[0..4] != [0, 0, 0, 13]
+                    || &b[4..8] != b"IHDR"
+                {
+                    return (0, Confidence::Low, "not-a-png");
+                }
+            }
+            "gif" => {
+                // Logical screen width/height must be non-zero.
+                let mut dim = [0u8; 4];
+                if probe.read_at(&mut dim, start + 6).unwrap_or(0) != 4
+                    || dim[0..2] == [0, 0]
+                    || dim[2..4] == [0, 0]
+                {
+                    return (0, Confidence::Low, "not-a-gif");
+                }
+            }
+            "flac" => {
+                // First metadata block is STREAMINFO: type 0, 34 bytes.
+                let mut b = [0u8; 4];
+                if probe.read_at(&mut b, start + 4).unwrap_or(0) != 4
+                    || b[0] & 0x7F != 0
+                    || b[1] != 0
+                    || b[2] != 0
+                    || b[3] != 34
+                {
+                    return (0, Confidence::Low, "not-a-flac");
+                }
+            }
+            "doc" => {
+                // OLE2 header: byte order 0xFFFE, sector shift 9 or 12,
+                // mini sector shift 6.
+                let mut b = [0u8; 6];
+                if probe.read_at(&mut b, start + 28).unwrap_or(0) != 6
+                    || b[0..2] != [0xFE, 0xFF]
+                    || !(b[2] == 9 || b[2] == 12)
+                    || b[3] != 0
+                    || b[4] != 6
+                    || b[5] != 0
+                {
+                    return (0, Confidence::Low, "not-ole2");
+                }
+            }
+            "mkv" => {
+                // EBML header contains a DocType element (42 82) near
+                // the start of every Matroska/WebM file.
+                let mut b = [0u8; 128];
+                let n = probe.read_at(&mut b, start).unwrap_or(0);
+                if n < 16 || !b[..n].windows(2).any(|w| w == [0x42, 0x82]) {
+                    return (0, Confidence::Low, "not-ebml");
+                }
+            }
             _ => {}
         }
         match fmt.method {
@@ -139,15 +317,16 @@ impl Carver {
     }
 
     fn size_from_footer(&self, probe: &File, fmt: Format, start: u64, limit: u64) -> (u64, Confidence, &'static str) {
-        let (needle, trailer): (&[u8], u64) = match fmt.id {
-            "jpg" => (b"\xFF\xD9".as_slice(), 2),
-            "gif" => (b"\x3B".as_slice(), 1),
-            "pdf" => (b"%%EOF".as_slice(), 5),
+        let (key, needle, trailer): (&'static str, &'static [u8], u64) = match fmt.id {
+            "jpg" => ("footer:jpg", b"\xFF\xD9".as_slice(), 2),
+            "gif" => ("footer:gif", b"\x3B".as_slice(), 1),
+            "pdf" => ("footer:pdf", b"%%EOF".as_slice(), 5),
             _ => return self.size_capped(probe, start, limit),
         };
         // Skip the header itself so a marker inside it cannot match.
+        // Memoised: dense false headers share one forward search.
         let search_from = start + fmt.magic.len() as u64 + fmt.magic_offset as u64;
-        match find_forward(probe, search_from, limit, needle) {
+        match self.find_cached(key, probe, search_from, limit, needle) {
             Some(end) => {
                 let mut size = end + trailer - start;
                 if fmt.id == "pdf" {
@@ -198,7 +377,9 @@ impl Carver {
 
     fn png_size(&self, probe: &File, start: u64, limit: u64) -> Option<u64> {
         let mut pos = start + 8; // after the 8-byte signature
-        loop {
+        // Bounded: a false PNG header in compressed data can otherwise
+        // walk millions of tiny fake chunks, one read_at each.
+        for chunk_index in 0..100_000u32 {
             if pos + 8 > limit {
                 return None;
             }
@@ -207,7 +388,11 @@ impl Carver {
             if probe.read_at(&mut typ, pos + 4).unwrap_or(0) != 4 {
                 return None;
             }
-            if len > (1 << 31) {
+            if len > (1 << 31) || !typ.iter().all(|b| b.is_ascii_alphabetic()) {
+                return None;
+            }
+            // The first chunk of a real PNG is always IHDR, 13 bytes.
+            if chunk_index == 0 && (&typ != b"IHDR" || len != 13) {
                 return None;
             }
             let chunk_end = pos + 8 + len + 4; // header + data + CRC
@@ -219,6 +404,7 @@ impl Carver {
             }
             pos = chunk_end;
         }
+        None
     }
 
     fn mp4_size(&self, probe: &File, start: u64, limit: u64) -> Option<u64> {
@@ -227,7 +413,9 @@ impl Carver {
         // have seen an mdat or moov box (a lone ftyp box is not a file).
         let mut pos = start;
         let mut seen_media = false;
-        loop {
+        // Bounded box walk (see png_size): fake 8-byte boxes must not
+        // turn into tens of millions of read_at calls.
+        for _ in 0..10_000u32 {
             if pos + 8 > limit {
                 return None;
             }
@@ -255,12 +443,59 @@ impl Carver {
             }
             pos += size;
         }
+        if seen_media { Some(pos - start) } else { None }
     }
 
     fn zip_size(&self, probe: &File, start: u64, limit: u64) -> Option<u64> {
-        let eocd = find_eocd(probe, start, self.max_file_size.min(limit - start))?;
+        let eocd = self.find_cached("eocd", probe, start, limit, b"PK\x05\x06")?;
         let comment_len = read_u16(probe, eocd + 20)? as u64;
+        if eocd + 22 + comment_len > limit {
+            return None;
+        }
         Some(eocd + 22 + comment_len - start)
+    }
+
+    /// Classify a ZIP as docx/xlsx/pptx by central-directory member
+    /// names, using the memoised EOCD search (refine() in
+    /// signatures.rs cannot, so scan() calls this for zip candidates).
+    fn refine_zip(&self, probe: &File, fmt: Format, start: u64, total: u64) -> Format {
+        let limit = (start + self.max_file_size).min(total);
+        let Some(eocd) = self.find_cached("eocd", probe, start, limit, b"PK\x05\x06") else {
+            return fmt;
+        };
+        let (Some(cd_size), Some(cd_offset)) =
+            (read_u32(probe, eocd + 12), read_u32(probe, eocd + 16))
+        else {
+            return fmt;
+        };
+        let cd_start = start + cd_offset as u64;
+        let cd_end = cd_start.saturating_add(cd_size as u64).min(eocd);
+        if cd_start >= cd_end {
+            return fmt;
+        }
+        let mut names: Vec<u8> = Vec::new();
+        let mut buf = vec![0u8; 4096];
+        let mut pos = cd_start;
+        while pos < cd_end && names.len() <= 65536 {
+            let want = ((cd_end - pos) as usize).min(4096);
+            let n = probe.read_at(&mut buf[..want], pos).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            names.extend_from_slice(&buf[..n]);
+            pos += n as u64;
+        }
+        let text = String::from_utf8_lossy(&names);
+        let (id, ext) = if text.contains("word/document.xml") {
+            ("docx", "docx")
+        } else if text.contains("xl/workbook.xml") {
+            ("xlsx", "xlsx")
+        } else if text.contains("ppt/presentation.xml") {
+            ("pptx", "pptx")
+        } else {
+            return fmt;
+        };
+        Format { id, ext, magic: b"PK\x03\x04", magic_offset: 0, method: SizeMethod::Structure }
     }
 
     fn tiff_size(&self, probe: &File, start: u64, limit: u64) -> Option<u64> {
@@ -417,24 +652,33 @@ impl Carver {
     /// file short.
     fn size_capped(&self, probe: &File, start: u64, limit: u64) -> (u64, Confidence, &'static str) {
         let cap_end = (start + self.cap_size).min(limit);
-        let mut buf = vec![0u8; 65536];
-        let mut pos = start + 1;
-        while pos < cap_end {
-            let n = probe.read_at(&mut buf, pos).unwrap_or(0);
-            if n == 0 {
-                break;
-            }
-            for i in 0..n {
-                if is_strong_signature_at(&buf[i..n]) {
-                    let found = pos + i as u64;
-                    if found > start {
-                        return (found - start, Confidence::Low, "cap-next-signature");
+        // Memoised next-strong-signature search: in a region with no
+        // strong signature for tens of MiB, every cap candidate used
+        // to re-scan the whole 64 MiB cap window.
+        let found = self.cached_search("strong", start + 1, cap_end, || {
+            let mut buf = vec![0u8; 65536];
+            let mut pos = start + 1;
+            while pos < cap_end {
+                let want = ((cap_end - pos) as usize).min(buf.len());
+                let n = probe.read_at(&mut buf[..want], pos).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                for i in 0..n {
+                    if is_strong_signature_at(&buf[i..n]) {
+                        return Some(pos + i as u64);
                     }
                 }
+                pos += n as u64;
             }
-            pos += n as u64;
+            None
+        });
+        match found {
+            Some(found) if found > start => {
+                (found - start, Confidence::Low, "cap-next-signature")
+            }
+            _ => (cap_end - start, Confidence::Low, "cap"),
         }
-        (cap_end - start, Confidence::Low, "cap")
     }
 }
 
@@ -576,7 +820,13 @@ where
     let mut reported: std::collections::HashSet<u64> = std::collections::HashSet::new();
 
     scan_file.seek(SeekFrom::Start(start))?;
+    let mut last_progress_emit = Instant::now();
     while pos < total {
+        // `reported` only guards the 64-byte chunk overlap; prune old
+        // offsets so a scan finding millions of files stays lean.
+        if reported.len() > 4096 {
+            reported.retain(|&o| o + OVERLAP as u64 >= pos);
+        }
         let want = ((total - pos) as usize).min(SCAN_CHUNK);
         let n = scan_file.read(&mut buf[..want])?;
         if n == 0 {
@@ -591,7 +841,19 @@ where
             if let Some(fmt) = identify_at(slice) {
                 let at = chunk_start + i as u64;
                 if !reported.contains(&at) && (carver.wanted(fmt.id) || carver.wanted("all")) {
-                    let refined = refine(fmt, &probe, at, carver.max_file_size);
+                    // Heartbeat: sizing a candidate can take a while
+                    // (first forward search over a large region), and
+                    // progress is otherwise only emitted per chunk.
+                    // Report the chunk start — honest, never ahead.
+                    if last_progress_emit.elapsed().as_millis() >= 500 {
+                        last_progress_emit = Instant::now();
+                        on_progress(chunk_start, total);
+                    }
+                    let refined = if fmt.id == "zip" {
+                        carver.refine_zip(&probe, fmt, at, total)
+                    } else {
+                        refine(fmt, &probe, at, carver.max_file_size)
+                    };
                     if carver.wanted(refined.id) {
                         let (size, confidence, method) =
                             carver.determine_size(&probe, refined, at, total);
@@ -681,10 +943,12 @@ where
             i += 1;
         }
         if jumped {
+            last_progress_emit = Instant::now();
             on_progress(pos, total);
             continue;
         }
         pos = chunk_end;
+        last_progress_emit = Instant::now();
         on_progress(pos, total);
         // Rewind the reader by OVERLAP so a signature split across the
         // chunk boundary is still found. The overlap bytes are counted
@@ -783,6 +1047,93 @@ mod tests {
         let data = vec![0u8; 100_000];
         let mut f = tmp_file(&data);
         assert_eq!(source_len(&mut f).unwrap(), 100_000);
+    }
+
+    fn tmp_image(data: &[u8]) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = std::env::temp_dir()
+            .join(format!("ldr-stall-test-{}-{}", std::process::id(), n));
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    #[test]
+    fn dense_false_zip_headers_do_not_stall() {
+        // Regression (v0.1.1 hang): PK signatures every 512 bytes with
+        // no EOCD anywhere. Each candidate used to re-search the whole
+        // remaining image twice (refine + size), so a few MiB took
+        // minutes and a real partition appeared frozen. Header
+        // validation + the memoised EOCD search must make this fast;
+        // the test harness timeout is the bound.
+        let mut data = vec![0u8; 8 * 1024 * 1024];
+        for off in (0..data.len()).step_by(512) {
+            data[off..off + 4].copy_from_slice(b"PK\x03\x04");
+        }
+        let path = tmp_image(&data);
+        let carver = Carver::default();
+        let found = scan(path.to_str().unwrap(), 0, None, &carver, |_| {}, |_, _| {}).unwrap();
+        assert_eq!(found, 0, "zero-filled local headers are not ZIPs");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dense_valid_zip_headers_without_eocd_do_not_stall() {
+        // Plausible local headers (version/method/filename) but no
+        // EOCD: validation passes, so this exercises the memoised
+        // search — one forward search serves every candidate.
+        let mut data = vec![0u8; 8 * 1024 * 1024];
+        for off in (0..data.len()).step_by(512) {
+            let hdr = &mut data[off..off + 512];
+            hdr[0..4].copy_from_slice(b"PK\x03\x04");
+            hdr[4..6].copy_from_slice(&20u16.to_le_bytes()); // version
+            hdr[8..10].copy_from_slice(&8u16.to_le_bytes()); // deflate
+            hdr[26..28].copy_from_slice(&5u16.to_le_bytes()); // name len
+            hdr[30..35].copy_from_slice(b"a.txt");
+        }
+        let path = tmp_image(&data);
+        let carver = Carver::default();
+        let mut count = 0usize;
+        let found = scan(
+            path.to_str().unwrap(), 0, None, &carver,
+            |_| count += 1, |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(found, count);
+        assert!(found > 1000, "cap-sized low-confidence ZIPs expected, got {found}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dense_pdf_headers_without_eof_do_not_stall() {
+        let mut data = vec![0u8; 8 * 1024 * 1024];
+        for off in (0..data.len()).step_by(512) {
+            data[off..off + 9].copy_from_slice(b"%PDF-1.7\n");
+        }
+        let path = tmp_image(&data);
+        let carver = Carver::default();
+        let found = scan(path.to_str().unwrap(), 0, None, &carver, |_| {}, |_, _| {}).unwrap();
+        assert!(found > 1000, "cap-sized low-confidence PDFs expected, got {found}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn false_headers_are_suppressed() {
+        let carver = Carver::default();
+        // fLaC without STREAMINFO, PNG without IHDR, PDF without version.
+        let mut data = vec![0u8; 4096];
+        data[0..4].copy_from_slice(b"fLaC");
+        let probe = tmp_file(&data);
+        let fmt = Format { id: "flac", ext: "flac", magic: b"fLaC", magic_offset: 0, method: SizeMethod::Cap };
+        assert_eq!(carver.determine_size(&probe, fmt, 0, 4096).0, 0);
+        data[0..8].copy_from_slice(b"\x89PNG\r\n\x1A\n");
+        let probe = tmp_file(&data);
+        let fmt = Format { id: "png", ext: "png", magic: b"\x89PNG\r\n\x1A\n", magic_offset: 0, method: SizeMethod::Structure };
+        assert_eq!(carver.determine_size(&probe, fmt, 0, 4096).0, 0);
+        data[0..8].copy_from_slice(b"%PDF-xyz");
+        let probe = tmp_file(&data);
+        let fmt = Format { id: "pdf", ext: "pdf", magic: b"%PDF-", magic_offset: 0, method: SizeMethod::Footer };
+        assert_eq!(carver.determine_size(&probe, fmt, 0, 4096).0, 0);
     }
 
     #[test]

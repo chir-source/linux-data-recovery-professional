@@ -3,6 +3,29 @@
 All notable changes to Linux Data Recovery Professional are documented here.
 The format follows Keep a Changelog; versioning is semantic (MAJOR.MINOR.PATCH).
 
+## [0.1.2] — 2026-12-16
+
+### Fixed
+- Deep Scan could appear stuck inside one chunk for a very long
+  time (found on a real 279 GiB Mint partition: frozen at 41.0 MiB
+  for 30 minutes). In a region full of false file headers — for
+  example ZIP/PDF signatures inside compressed data — every
+  candidate re-searched up to 512 MiB forward for an end marker
+  that does not exist, thousands of times over the same bytes.
+  Forward searches are now memoised (one search serves every
+  overlapping candidate), candidate headers are validated before
+  any expensive search (ZIP local header, PDF version, PNG IHDR,
+  FLAC STREAMINFO, OLE2, EBML DocType, GIF dimensions), structure
+  walks are bounded, and needle searching is faster.
+- The whole window could hang during Deep Scan, Pause included:
+  the GUI drained an unbounded event queue and rebuilt the entire
+  results table for every found file. Draining is now budgeted
+  per tick with progress coalescing, table rows append
+  incrementally, and session-database writes are batched.
+- Progress now shows decimal percent and elapsed time, and keeps
+  updating at least once a second, so early progress on a huge
+  partition no longer looks frozen at 0%.
+
 ## [0.1.1] — 2026-12-12 (released 2026-12-16)
 
 ### Fixed

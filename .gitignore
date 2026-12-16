@@ -36,3 +36,5 @@ packaging/icons/*.png
 dist/
 build/
 packaging/portable-root/
+
+packaging/*.tar.gz

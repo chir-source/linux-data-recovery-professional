@@ -795,6 +795,27 @@ files; .deb/AppImage/portable built and smoke-checked. Honest limit:
 the fixed real-partition Deep Scan is **not yet re-confirmed on
 Sathi's Mint PC**; per-operation pkexec remains unbuilt.
 
+## v0.1.2 — 2026-12-16 release
+
+Fixes from Sathi's first real-partition Deep Scan with v0.1.1
+(2026-12-16): scan frozen at 41.0 MiB of 279.4 GiB for ~30 minutes
+and the whole UI hung (Pause unclickable). Root causes reproduced
+on synthetic images (dense false ZIP headers: 87 candidates in
+15 s; dense PDF: 36 in 15 s; FLAC control completed): every
+candidate re-ran an up-to-512 MiB forward footer/EOCD search over
+the same bytes, and the GUI drained an unbounded queue while
+rebuilding the results table per found file. Fixes: memoised
+forward searches in the Rust carver, candidate header validation
+(ZIP/PDF/PNG/FLAC/OLE2/EBML/GIF), bounded PNG/MP4 structure walks,
+faster needle search, scanner progress heartbeat; bounded/
+coalescing GUI drain, incremental table append with set dedupe,
+batched session-store writes (100 files/1 s, checkpoints every
+8 MiB + on pause/done), decimal-percent + elapsed progress with
+1 s heartbeat. Stall images now complete in ~1-4 s. Honest
+limits: a full 279 GiB Deep Scan still takes ~2 hours at HDD
+speed; complete real-partition scan still unconfirmed on Mint;
+per-operation pkexec remains unbuilt.
+
 ## Decisions — approved 2026-12-07
 
 Sathi approved all recommendations ("Everything as you recommend,

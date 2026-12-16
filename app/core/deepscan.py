@@ -14,6 +14,7 @@ import hashlib
 import json
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from .envcheck import scanner_binary_path
@@ -90,6 +91,17 @@ class DeepScanClient:
         self.on_checkpoint = None
         self.on_done = None
         self.on_error = None
+        # Batched session-store writes: committing SQLite per found
+        # file (and per 1 MiB checkpoint) throttled the reader thread
+        # and contended with the GUI thread's store connection when a
+        # scan found thousands of files. Flush every 100 files or
+        # 1 second, and always on done/error/pause; checkpoints are
+        # persisted every 8 MiB and on flush, so a force-stop loses
+        # at most a few MiB of resume progress.
+        self._pending_files: list[FoundFile] = []
+        self._last_flush = time.monotonic()
+        self._persisted_checkpoint = 0
+        self._store_lock = threading.Lock()
 
     def start(self, start_offset: int = 0, formats: list[str] | None = None,
               max_file_size: int = 512 * 1024 * 1024) -> None:
@@ -130,7 +142,9 @@ class DeepScanClient:
                     continue
                 self.files_found += 1
                 if self.store is not None and self.session_id is not None:
-                    self.store.add_found_files(self.session_id, [found])
+                    with self._store_lock:
+                        self._pending_files.append(found)
+                    self._maybe_flush_store()
                 if self.on_file:
                     self.on_file(found)
             elif kind == "progress":
@@ -141,24 +155,53 @@ class DeepScanClient:
                     )
             elif kind == "checkpoint":
                 self.checkpoint = int(obj.get("offset", self.checkpoint))
-                # Persist the resume point so a later run (even after the
-                # app restarts) can continue from here.
-                if self.store is not None and self.session_id is not None:
-                    self.store.update_checkpoint(self.session_id, self.checkpoint)
+                # Persist the resume point so a later run (even after
+                # the app restarts) can continue from here — throttled
+                # to every 8 MiB; _flush_store persists the exact
+                # checkpoint on done/error/pause.
+                if self.checkpoint - self._persisted_checkpoint >= 8 * 1024 * 1024:
+                    self._flush_store()
+                else:
+                    self._maybe_flush_store()
                 if self.on_checkpoint:
                     self.on_checkpoint(self.checkpoint)
             elif kind == "done":
+                self._flush_store()
                 if self.on_done:
                     self.on_done(int(obj.get("files_found", 0)), int(obj.get("bytes_scanned", 0)))
             elif kind == "error":
+                self._flush_store()
                 if self.on_error:
                     self.on_error(str(obj.get("message", "scanner error")))
+        self._flush_store()
         rc = self.proc.wait()
         if rc not in (0, None) and rc != -15:  # -15 = terminated by pause
             err = (self.proc.stderr.read() if self.proc.stderr else "") or ""
             msg = err.strip() or f"ldr-scanner exited with code {rc}"
             if self.on_error:
                 self.on_error(msg)
+
+    def _maybe_flush_store(self) -> None:
+        with self._store_lock:
+            due = len(self._pending_files) >= 100 or (
+                self._pending_files
+                and time.monotonic() - self._last_flush >= 1.0
+            )
+        if due:
+            self._flush_store()
+
+    def _flush_store(self) -> None:
+        """Write buffered found files + exact checkpoint to the store."""
+        if self.store is None or self.session_id is None:
+            return
+        with self._store_lock:
+            pending, self._pending_files = self._pending_files, []
+            self._last_flush = time.monotonic()
+        if pending:
+            self.store.add_found_files(self.session_id, pending)
+        if self.checkpoint != self._persisted_checkpoint:
+            self.store.update_checkpoint(self.session_id, self.checkpoint)
+            self._persisted_checkpoint = self.checkpoint
 
     def pause(self) -> int:
         """Stop the scan; returns the last checkpoint offset to resume from."""
@@ -167,6 +210,7 @@ class DeepScanClient:
             log.info("Deep scan paused at checkpoint %d", self.checkpoint)
         if self.reader_thread is not None:
             self.reader_thread.join(timeout=10)
+        self._flush_store()
         return self.checkpoint
 
     def wait(self, timeout: float | None = None) -> None:

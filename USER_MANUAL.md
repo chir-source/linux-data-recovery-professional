@@ -1,6 +1,6 @@
 # Linux Data Recovery Professional — User Manual
 
-Version 0.1.1 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
+Version 0.1.2 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
 Debian-based systems).
 
 ## What this program does
@@ -47,7 +47,7 @@ been tested.
 Install the `.deb` package:
 
 ```
-sudo apt install ./linux-data-recovery-professional_0.1.1_amd64.deb
+sudo apt install ./linux-data-recovery-professional_0.1.2_amd64.deb
 ```
 
 `apt` installs the external tools the program uses (The Sleuth Kit,
@@ -193,7 +193,7 @@ Version and a summary of what the program can do.
   cluster chain, so if the file was fragmented the program can only
   recover its first contiguous run and says so.
 - **Encrypted volumes** (LUKS, BitLocker) and **RAID** are out of
-  scope for v0.1.1.
+  scope for v0.1.2.
 - **Btrfs and XFS** are not supported yet.
 - **htree (indexed) ext4 directories** are not parsed; files in
   very large directories may be found only by inode scan or deep scan.

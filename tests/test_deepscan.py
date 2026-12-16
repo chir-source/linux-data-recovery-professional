@@ -174,3 +174,85 @@ def test_deep_scan_page_finds_files(qapp, tmp_path):
         if page.client is not None and page.client.running:
             page.client.pause()
         page.close()
+
+
+def test_format_scan_status_shows_decimal_percent():
+    from app.ui.deepscan_page import format_scan_status
+
+    text = format_scan_status(
+        offset=41 * 1024 * 1024, total=int(279.4 * 1024**3),
+        rate=40 * 1024 * 1024, eta=117 * 60 + 32, found=1,
+        elapsed_seconds=1800,
+    )
+    assert "(0.01%)" in text
+    assert "elapsed 30m 00s" in text
+    assert "1 file(s) found" in text
+
+
+def test_drain_events_is_bounded_and_coalesces_progress(qapp):
+    """Regression (v0.1.1 UI hang): one drain tick must not process an
+    unbounded queue, progress coalesces to the latest, and found
+    files append incrementally with set-based dedupe."""
+    from app.core.sessions import FoundFile
+    from app.ui.deepscan_page import DRAIN_MAX_EVENTS, DeepScanPage
+
+    page = DeepScanPage()
+    try:
+        total_events = DRAIN_MAX_EVENTS * 4
+        for i in range(total_events):
+            page._events.put(("progress", (i, total_events, 1, 1)))
+        page._drain_events()
+        # Bounded: most events are still queued for later ticks, and
+        # only the latest progress in the batch was rendered.
+        assert page._events.qsize() >= total_events - DRAIN_MAX_EVENTS
+        assert page._last_progress is not None
+        assert page._last_progress[0] < DRAIN_MAX_EVENTS
+
+        def make_file(n):
+            return FoundFile(
+                path=f"/carved/{n:012d}.jpg", name=f"{n:012d}.jpg",
+                inode=str(n), size=100, is_dir=False, deleted=True,
+                status="signature found",
+            )
+
+        page._on_files_batch([make_file(i) for i in range(200)])
+        page._on_files_batch([make_file(i) for i in range(100, 300)])
+        assert len(page.found) == 300  # duplicates deduped
+        assert page.table.rowCount() == 300
+    finally:
+        page.close()
+
+
+def test_client_batches_session_store_writes():
+    """Found files are written to SQLite in batches, not per file."""
+    from app.core.sessions import FoundFile
+
+    class FakeStore:
+        def __init__(self):
+            self.batches = []
+            self.checkpoints = []
+
+        def add_found_files(self, session_id, files):
+            self.batches.append(list(files))
+            return len(files)
+
+        def update_checkpoint(self, session_id, offset):
+            self.checkpoints.append(offset)
+
+    store = FakeStore()
+    client = DeepScanClient("/dev/null", session_id=7, store=store)  # type: ignore[arg-type]
+    for i in range(250):
+        client._pending_files.append(FoundFile(
+            path=f"/carved/{i:012d}.jpg", name=f"{i:012d}.jpg",
+            inode=str(i), size=1, is_dir=False, deleted=True,
+            status="signature found",
+        ))
+    client.checkpoint = 41 * 1024 * 1024
+    client._maybe_flush_store()
+    assert len(store.batches) == 1
+    assert len(store.batches[0]) == 250
+    assert store.checkpoints == [41 * 1024 * 1024]
+    # A second flush with nothing pending writes nothing more.
+    client._flush_store()
+    assert len(store.batches) == 1
+    assert len(store.checkpoints) == 1

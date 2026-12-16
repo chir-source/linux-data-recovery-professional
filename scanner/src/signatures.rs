@@ -147,7 +147,7 @@ pub fn identify_at(buf: &[u8]) -> Option<Format> {
 /// Distinguish formats that share a magic: RIFF -> wav vs avi,
 /// ftyp -> mp4 vs mov, ZIP -> zip vs docx/xlsx/pptx (needs the file).
 /// `probe` reads bytes from the source at absolute offsets.
-pub fn refine<F: FileExt>(fmt: Format, probe: &F, file_start: u64, max_size: u64) -> Format {
+pub fn refine<F: FileExt>(fmt: Format, probe: &F, file_start: u64, _max_size: u64) -> Format {
     match fmt.id {
         "wav" | "avi" => {
             let mut kind = [0u8; 4];
@@ -168,70 +168,11 @@ pub fn refine<F: FileExt>(fmt: Format, probe: &F, file_start: u64, max_size: u64
             }
             fmt
         }
-        "zip" => refine_zip(probe, file_start, max_size).unwrap_or(fmt),
+        // ZIP classification needs the memoised EOCD search, so the
+        // carver handles it (Carver::refine_zip); here it stays "zip".
+        "zip" => fmt,
         _ => fmt,
     }
-}
-
-/// Read the ZIP central directory (via the End of Central Directory
-/// record) and classify Office documents by their member names.
-fn refine_zip<F: FileExt>(probe: &F, file_start: u64, max_size: u64) -> Option<Format> {
-    let eocd = find_eocd(probe, file_start, max_size)?;
-    let cd_offset = read_u32(probe, eocd + 16)? as u64;
-    let cd_size = read_u32(probe, eocd + 12)? as u64;
-    let cd_start = file_start + cd_offset;
-    let cd_end = cd_start.saturating_add(cd_size);
-    let mut buf = vec![0u8; 4096];
-    let mut pos = cd_start;
-    let mut names: Vec<u8> = Vec::new();
-    while pos < cd_end {
-        // Read only up to the end of the central directory: reading past
-        // it would pick up the *next* file's names and misclassify.
-        let want = ((cd_end - pos) as usize).min(4096);
-        let n = probe.read_at(&mut buf[..want], pos).unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        names.extend_from_slice(&buf[..n]);
-        pos += n as u64;
-        if names.len() > 65536 {
-            break;
-        }
-    }
-    let text = String::from_utf8_lossy(&names);
-    let (id, ext) = if text.contains("word/document.xml") {
-        ("docx", "docx")
-    } else if text.contains("xl/workbook.xml") {
-        ("xlsx", "xlsx")
-    } else if text.contains("ppt/presentation.xml") {
-        ("pptx", "pptx")
-    } else {
-        return None;
-    };
-    Some(Format { id, ext, magic: b"PK\x03\x04", magic_offset: 0, method: SizeMethod::Structure })
-}
-
-/// Locate the End of Central Directory record; returns its absolute offset.
-pub fn find_eocd<F: FileExt>(probe: &F, file_start: u64, max_size: u64) -> Option<u64> {
-    // EOCD is within the last 64 KiB + 22 bytes of the file; search forward
-    // in 64 KiB steps from the start (files may be large, but the scan is
-    // bounded by max_size).
-    let mut buf = vec![0u8; 65536];
-    let mut pos = file_start;
-    let limit = file_start.saturating_add(max_size);
-    while pos < limit {
-        let n = probe.read_at(&mut buf, pos).unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        for i in 0..n.saturating_sub(22) {
-            if &buf[i..i + 4] == b"PK\x05\x06" {
-                return Some(pos + i as u64);
-            }
-        }
-        pos += n as u64;
-    }
-    None
 }
 
 pub fn read_u16<F: FileExt>(f: &F, off: u64) -> Option<u16> {
@@ -277,7 +218,10 @@ pub fn find_forward<F: FileExt>(f: &F, start: u64, limit: u64, needle: &[u8]) ->
     let mut pos = start;
     let mut tail: Vec<u8> = Vec::new();
     while pos < limit {
-        let n = f.read_at(&mut buf, pos).unwrap_or(0);
+        // Never read past the limit: on a block device that could be
+        // the next partition's bytes, and it wastes HDD seeks.
+        let want = ((limit - pos) as usize).min(buf.len());
+        let n = f.read_at(&mut buf[..want], pos).unwrap_or(0);
         if n == 0 {
             break;
         }
@@ -297,7 +241,19 @@ pub fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    // First-byte search (memchr in std) then verify: far faster than
+    // comparing a window at every byte over hundreds of MiB.
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last_start {
+        let rel = haystack[i..=last_start].iter().position(|&b| b == needle[0])?;
+        i += rel;
+        if &haystack[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 #[cfg(test)]

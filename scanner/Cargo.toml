@@ -1,6 +1,6 @@
 [package]
 name = "ldr-scanner"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Performance-critical scanning and carving core for Linux Data Recovery Professional"
 license = "MIT"

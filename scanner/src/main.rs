@@ -109,7 +109,7 @@ fn run_carve(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let carver = Carver { max_file_size, formats, cap_size: carver::CAP_SIZE };
+    let carver = Carver::new(max_file_size, formats, carver::CAP_SIZE);
     let started = Instant::now();
     let mut last_progress = Instant::now();
     let mut last_checkpoint: u64 = start;

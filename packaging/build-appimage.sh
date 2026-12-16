@@ -17,7 +17,7 @@
 set -e
 cd "$(dirname "$0")/.."
 PROJECT_ROOT="$PWD"
-VERSION="0.1.1"
+VERSION="0.1.2"
 OUT_DIR="${1:-$PROJECT_ROOT/packaging}"
 APPIMAGETOOL="${APPIMAGETOOL:-/tmp/appimagetool.AppImage}"
 
