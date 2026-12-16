@@ -1,8 +1,8 @@
 #!/bin/bash
-# Build the .deb for Linux Data Recovery Professional v0.1.0.
+# Build the .deb for Linux Data Recovery Professional.
 #
 # Usage: packaging/build-deb.sh [--out DIR]
-# Output: linux-data-recovery-professional_0.1.0_amd64.deb
+# Output: linux-data-recovery-professional_<version>_amd64.deb
 #
 # The .deb installs the app under /usr/lib/linux-data-recovery-professional,
 # the launcher /usr/bin/linux-data-recovery, a desktop file, icons and docs.
@@ -11,13 +11,17 @@
 set -e
 cd "$(dirname "$0")/.."
 PROJECT_ROOT="$PWD"
-VERSION="0.1.0"
+VERSION="0.1.1"
 OUT_DIR="${1:-$PROJECT_ROOT/packaging}"
 STAGE="$PROJECT_ROOT/packaging/deb-root"
 LIBDIR="$STAGE/usr/lib/linux-data-recovery-professional"
 
 # --- build the Rust scanner (release) if it is missing or stale ----------
-if [ ! -x scanner/target/release/ldr-scanner ]; then
+if [ ! -x scanner/target/release/ldr-scanner ] || \
+   [ scanner/src/carver.rs -nt scanner/target/release/ldr-scanner ] || \
+   [ scanner/src/main.rs -nt scanner/target/release/ldr-scanner ] || \
+   [ scanner/src/signatures.rs -nt scanner/target/release/ldr-scanner ] || \
+   [ scanner/Cargo.toml -nt scanner/target/release/ldr-scanner ]; then
     echo "Building ldr-scanner (release)..."
     (cd scanner && cargo build --release --quiet)
 fi
@@ -47,6 +51,18 @@ cat > "$STAGE/usr/bin/linux-data-recovery" <<'EOF'
 # Linux Data Recovery Professional — installed launcher.
 # Uses the system Python 3 and the vendored PySide6 (see
 # /usr/lib/linux-data-recovery-professional/vendor). No network needed.
+# Under pkexec the display variables are stripped for security, so Qt
+# cannot open a window; restore them from the invoking user so that
+# `pkexec linux-data-recovery` works without manual env passing.
+if [ -z "$DISPLAY" ] && [ -n "$PKEXEC_UID" ]; then
+    DISPLAY=:0
+    export DISPLAY
+    _home=$(getent passwd "$PKEXEC_UID" | cut -d: -f6)
+    if [ -n "$_home" ] && [ -f "$_home/.Xauthority" ]; then
+        XAUTHORITY="$_home/.Xauthority"
+        export XAUTHORITY
+    fi
+fi
 PYTHONPATH=/usr/lib/linux-data-recovery-professional/vendor:/usr/lib/linux-data-recovery-professional${PYTHONPATH:+:$PYTHONPATH}
 export PYTHONPATH
 exec /usr/bin/python3 -m app.main "$@"

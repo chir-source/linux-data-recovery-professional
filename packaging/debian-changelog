@@ -1,3 +1,15 @@
+linux-data-recovery-professional (0.1.1) stable; urgency=high
+
+  * Fix deep scan of real partitions completing instantly with no
+    files: the scanner took the source length from stat, which is 0
+    for block devices, so it read nothing. It now asks the kernel
+    for the device size.
+  * Launcher restores DISPLAY/XAUTHORITY under pkexec, so
+    `pkexec linux-data-recovery` opens the window without manual
+    environment passing.
+
+ -- Sathi Patra <sathi@localhost>  Sat, 12 Dec 2026 00:00:00 +0530
+
 linux-data-recovery-professional (0.1.0) stable; urgency=medium
 
   * First release: quick scan (FAT/exFAT/NTFS/ext4), deep scan and file

@@ -529,6 +529,19 @@ fn read_u64_be(f: &File, off: u64) -> Option<u64> {
     }
 }
 
+/// Length of the source in bytes. `metadata().len()` is 0 for block
+/// devices, which would make a deep scan of a real partition read
+/// nothing and "complete" instantly with no files. Seeking to the end
+/// asks the kernel: lseek(SEEK_END) returns the device size for block
+/// devices and the file size for regular files. Falls back to the
+/// metadata length if the seek fails or reports 0 (empty file).
+fn source_len(file: &mut File) -> std::io::Result<u64> {
+    match file.seek(SeekFrom::End(0)) {
+        Ok(len) if len > 0 => Ok(len),
+        _ => Ok(file.metadata()?.len()),
+    }
+}
+
 /// Scan `source` from `start` to `end` (or EOF), calling `on_file` for
 /// each carved file and `on_progress` with (offset, total) periodically.
 /// Returns the number of files found.
@@ -546,7 +559,7 @@ where
 {
     let mut scan_file = File::open(source)?;
     let total = {
-        let len = scan_file.metadata()?.len();
+        let len = source_len(&mut scan_file)?;
         match end {
             Some(e) => e.min(len),
             None => len,
@@ -760,5 +773,43 @@ mod tests {
         let (size, conf, _) = carver.determine_size(&probe, fmt, 0, 100);
         assert_eq!(size, 100);
         assert_eq!(conf, Confidence::High);
+    }
+
+    #[test]
+    fn source_len_reports_real_size() {
+        // Regression: metadata().len() is 0 for block devices, which
+        // made deep scans of real partitions complete instantly with
+        // no files. source_len must report the true length.
+        let data = vec![0u8; 100_000];
+        let mut f = tmp_file(&data);
+        assert_eq!(source_len(&mut f).unwrap(), 100_000);
+    }
+
+    #[test]
+    fn scan_reports_total_and_finds_embedded_file() {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = std::env::temp_dir()
+            .join(format!("ldr-scan-test-{}-{}", std::process::id(), n));
+        let mut data = vec![0u8; 64 * 1024];
+        data[4096..4100].copy_from_slice(b"\xFF\xD8\xFF\xE0");
+        data[4146..4148].copy_from_slice(b"\xFF\xD9");
+        std::fs::write(&path, &data).unwrap();
+        let carver = Carver::default();
+        let mut offsets = Vec::new();
+        let mut totals = Vec::new();
+        let found = scan(
+            path.to_str().unwrap(),
+            0,
+            None,
+            &carver,
+            |f| offsets.push(f.offset),
+            |_offset, total| totals.push(total),
+        )
+        .unwrap();
+        assert_eq!(found, 1);
+        assert_eq!(offsets, vec![4096]);
+        assert!(totals.iter().all(|&t| t == 64 * 1024));
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -35,3 +35,4 @@ packaging/icons/*.png
 .pytest-tmp/
 dist/
 build/
+packaging/portable-root/

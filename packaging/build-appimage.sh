@@ -1,8 +1,8 @@
 #!/bin/bash
-# Build the AppImage for Linux Data Recovery Professional v0.1.0.
+# Build the AppImage for Linux Data Recovery Professional.
 #
 # Usage: packaging/build-appimage.sh [--out DIR]
-# Output: Linux-Data-Recovery-Professional-0.1.0-x86_64.AppImage
+# Output: Linux-Data-Recovery-Professional-<version>-x86_64.AppImage
 #
 # The AppImage bundles the app, the vendored PySide6 and the Rust
 # scanner — the same tree as the .deb. It does NOT bundle the external
@@ -17,7 +17,7 @@
 set -e
 cd "$(dirname "$0")/.."
 PROJECT_ROOT="$PWD"
-VERSION="0.1.0"
+VERSION="0.1.1"
 OUT_DIR="${1:-$PROJECT_ROOT/packaging}"
 APPIMAGETOOL="${APPIMAGETOOL:-/tmp/appimagetool.AppImage}"
 
@@ -39,6 +39,18 @@ chmod 755 "$APPDIR/usr/bin/linux-data-recovery" \
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 # Linux Data Recovery Professional — AppImage entry point.
+# Under pkexec the display variables are stripped for security, so Qt
+# cannot open a window; restore them from the invoking user so that
+# `pkexec ./Linux-Data-Recovery-Professional-*.AppImage` works too.
+if [ -z "$DISPLAY" ] && [ -n "$PKEXEC_UID" ]; then
+    DISPLAY=:0
+    export DISPLAY
+    _home=$(getent passwd "$PKEXEC_UID" | cut -d: -f6)
+    if [ -n "$_home" ] && [ -f "$_home/.Xauthority" ]; then
+        XAUTHORITY="$_home/.Xauthority"
+        export XAUTHORITY
+    fi
+fi
 HERE="$(dirname "$(readlink -f "$0")")"
 PYTHONPATH="$HERE/usr/lib/linux-data-recovery-professional/vendor:$HERE/usr/lib/linux-data-recovery-professional${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH

@@ -755,6 +755,15 @@ What was actually done and verified:
   installed-layout scanner lookup, pkexec guidance, AppImage
   extract + run); full suite `pytest` **165 passed, 4 skipped**,
   `cargo test` **9 passed**.
+- **GitHub:** public repo
+  [chir-source/linux-data-recovery-professional](https://github.com/chir-source/linux-data-recovery-professional),
+  created by Sathi on 2026-12-08 (renamed from the double-hyphen
+  `linux-data--recovery-professional` before the push). v0.1.0 pushed
+  as commit `d99cf344` (80 files, MIT licence, Sathi Patra). The
+  connector cannot create repos (403), so repo creation and the
+  rename were done by Sathi on GitHub; the code push used the
+  connector's snapshot push. Icons are rendered at build time
+  (`packaging/render-icons.sh`) so the repo stays text-only.
 
 Honest limits found in Phase 10 (not hidden):
 - The install test ran on Ubuntu 24.04, which is Mint 22's base —
@@ -771,6 +780,20 @@ Honest limits found in Phase 10 (not hidden):
   raw-disk access means running the whole app with `pkexec`, chosen
   explicitly by the user. That is the next hardening item, not a
   silent behaviour.
+
+## v0.1.1 — 2026-12-16 release
+
+Fixes from the first real Mint install of v0.1.0 (2026-12-11/12):
+scanner source length via seek-to-end instead of `metadata().len()`
+(0 for block devices — Deep Scan of a real partition read nothing),
+and pkexec DISPLAY/XAUTHORITY restoration in the .deb launcher,
+AppImage AppRun and portable launcher. Portable tarball added.
+Verified 2026-12-16: `cargo test` 11 passed; Python suite 166 passed,
+4 skipped (device-integration environment skips); pip-audit clean
+after pytest 8.3.4 → 9.0.3; synthetic-image carve finds planted
+files; .deb/AppImage/portable built and smoke-checked. Honest limit:
+the fixed real-partition Deep Scan is **not yet re-confirmed on
+Sathi's Mint PC**; per-operation pkexec remains unbuilt.
 
 ## Decisions — approved 2026-12-07
 

@@ -3,6 +3,30 @@
 All notable changes to Linux Data Recovery Professional are documented here.
 The format follows Keep a Changelog; versioning is semantic (MAJOR.MINOR.PATCH).
 
+## [0.1.1] — 2026-12-12 (released 2026-12-16)
+
+### Fixed
+- Deep scan of a real partition completed instantly and found no
+  files. The Rust scanner took the source length from
+  `metadata().len()`, which is 0 for block devices, so it read
+  nothing. It now seeks to the end of the source, which returns the
+  device size for block devices and the file size for images. Found
+  on the first real Linux Mint install (v0.1.0); image-file scans
+  were unaffected, which is why testing missed it.
+- `pkexec linux-data-recovery` failed to open a window ("could not
+  connect to display") because pkexec strips DISPLAY/XAUTHORITY.
+  The .deb launcher, AppImage and portable launcher now restore them
+  from the invoking user.
+
+### Added
+- Portable tarball build (`packaging/build-portable.sh`).
+- PySide6/Qt LGPL-3.0 notice in the About page and README licence
+  section.
+
+### Changed
+- Dev-only pytest pin raised 8.3.4 → 9.0.3 (PYSEC-2026-1845;
+  pip-audit clean afterwards).
+
 ## [0.1.0] — 2026-12-08
 
 First release. All ten phases of the roadmap are complete.

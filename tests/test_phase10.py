@@ -22,6 +22,8 @@ sys.path.insert(0, str(__file__.rsplit("/", 1)[0]))
 pytestmark = pytest.mark.integration
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+from app import __version__  # noqa: E402
 
 
 def _run(cmd, cwd=None, timeout=180):
@@ -65,11 +67,11 @@ def _wait_for_marker(proc: subprocess.Popen, marker: str, timeout=30) -> str:
 def test_deb_builds_and_has_expected_contents(tmp_path):
     out = _run(["bash", "packaging/build-deb.sh", str(tmp_path)])
     assert out.returncode == 0, out.stderr[-2000:]
-    deb = tmp_path / "linux-data-recovery-professional_0.1.0_amd64.deb"
+    deb = tmp_path / f"linux-data-recovery-professional_{__version__}_amd64.deb"
     assert deb.exists()
     info = _run(["dpkg-deb", "--info", str(deb)]).stdout
     assert "Package: linux-data-recovery-professional" in info
-    assert "Version: 0.1.0" in info
+    assert f"Version: {__version__}" in info
     assert "Architecture: amd64" in info
     # The tools are real dependencies; PySide6 is vendored, not depended
     # on (no python3-pyside6 package exists in Ubuntu 24.04 / Mint 22).
@@ -163,7 +165,7 @@ def test_safe_reader_permission_error_explains_pkexec(tmp_path, monkeypatch):
 
 def test_appimage_builds_extracts_and_runs(tmp_path):
     appimage = PROJECT_ROOT / "packaging" / \
-        "Linux-Data-Recovery-Professional-0.1.0-x86_64.AppImage"
+        f"Linux-Data-Recovery-Professional-{__version__}-x86_64.AppImage"
     assert appimage.exists(), "build it first: packaging/build-appimage.sh"
     assert appimage.stat().st_size > 10 * 1024 * 1024
     out = _run([str(appimage), "--appimage-extract"], cwd=tmp_path, timeout=120)
@@ -177,4 +179,15 @@ def test_appimage_builds_extracts_and_runs(tmp_path):
         [str(app_run)], cwd=tmp_path, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     output = _wait_for_marker(proc, "Main window opened")
-    assert "version 0.1.0" in output
+    assert f"version {__version__}" in output
+
+
+def test_launchers_restore_display_under_pkexec():
+    """pkexec strips DISPLAY/XAUTHORITY; both the .deb launcher and the
+    AppImage AppRun must restore them from the invoking user, or
+    `pkexec linux-data-recovery` cannot open a window (v0.1.0 bug)."""
+    for script in ("packaging/build-deb.sh", "packaging/build-appimage.sh"):
+        text = (PROJECT_ROOT / script).read_text()
+        assert "PKEXEC_UID" in text, f"{script}: no pkexec display restore"
+        assert "XAUTHORITY" in text, f"{script}: XAUTHORITY not restored"
+        assert "DISPLAY=:0" in text, f"{script}: DISPLAY not restored"

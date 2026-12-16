@@ -14,7 +14,7 @@ This VM is **not** Linux Mint. It is the closest available dev stand-in:
 | OS | Ubuntu 24.04.5 LTS, kernel 7.0.0-44-generic, x86_64 | Linux Mint 22.x (Ubuntu 24.04 base) | Same package base, same glibc / Qt stack. Final acceptance test **must** be on real Mint 22, not this VM. |
 | CPU | 4 vCPU | Intel Core i3 (6th-gen, 2 cores) | Design for 2 cores; test with CPU throttling. |
 | RAM | 7.7 GiB (7.1 GiB used at check time) | 4 GiB | **Design budget is 4 GiB.** Never load a disk into RAM. Chunked reads, streaming results, bounded caches. Test under a 4 GiB limit. |
-| Disk free | 129 GiB free in `/home/hatch` (150 GiB volume) | Unknown / smaller | Enough for test images (1–8 GiB loop images). Never test on a real system disk. |
+| Disk free | 129 GiB free (150 GiB volume) | Unknown / smaller | Enough for test images (1–8 GiB loop images). Never test on a real system disk. |
 | Python | 3.12.3, pip 24.0, `venv` module present, sqlite3 3.45.1 | Python 3.12 (Mint 22) | Good. Use a venv, pin deps. |
 | PySide6 / PyQt6 | **Not installed** | Not installed by default | Installable: `pip download PySide6` reached PyPI in this VM (6.12.1 metadata fetched). Install in venv in Phase 1 and verify import + a blank window. System package `python3-pyside6.*` is the Mint-preferred route for the .deb — verify with `apt-cache` after `apt update`. |
 | Rust | **Not installed** (`rustc`/`cargo` not found) | Not installed by default | Install via rustup (`https://sh.rustup.rs` reachable, HTTP 200). Rustup is the only sane route on Mint — apt's Rust is usually stale. This is a **build-time** dependency only; end users do not need Rust. |

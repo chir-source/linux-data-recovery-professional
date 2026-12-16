@@ -1,6 +1,6 @@
 # Linux Data Recovery Professional — User Manual
 
-Version 0.1.0 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
+Version 0.1.1 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
 Debian-based systems).
 
 ## What this program does
@@ -47,7 +47,7 @@ been tested.
 Install the `.deb` package:
 
 ```
-sudo apt install ./linux-data-recovery-professional_0.1.0_amd64.deb
+sudo apt install ./linux-data-recovery-professional_0.1.1_amd64.deb
 ```
 
 `apt` installs the external tools the program uses (The Sleuth Kit,
@@ -193,7 +193,7 @@ Version and a summary of what the program can do.
   cluster chain, so if the file was fragmented the program can only
   recover its first contiguous run and says so.
 - **Encrypted volumes** (LUKS, BitLocker) and **RAID** are out of
-  scope for v0.1.0.
+  scope for v0.1.1.
 - **Btrfs and XFS** are not supported yet.
 - **htree (indexed) ext4 directories** are not parsed; files in
   very large directories may be found only by inode scan or deep scan.
@@ -234,7 +234,10 @@ are left behind; delete that folder if you want them gone too.
 
 ## Licence
 
-The program's own code is MIT-licensed. The external tools it calls
+The program's own code is MIT-licensed (Copyright © 2026 Sathi
+Patra; see the LICENSE file). The bundled PySide6/Qt libraries are
+used under the LGPL-3.0 licence and can be replaced with your own
+build. The external tools it calls
 (The Sleuth Kit, TestDisk/PhotoRec, ntfs-3g, smartmontools, GNU
 ddrescue, dosfstools, exfatprogs, mtools) keep their own licences;
 their binaries are installed as system packages, not copied into this
