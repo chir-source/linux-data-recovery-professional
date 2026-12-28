@@ -94,8 +94,8 @@ class DeepScanClient:
         # Batched session-store writes: committing SQLite per found
         # file (and per 1 MiB checkpoint) throttled the reader thread
         # and contended with the GUI thread's store connection when a
-        # scan found thousands of files. Flush every 100 files or
-        # 1 second, and always on done/error/pause; checkpoints are
+        # scan found thousands of files. Flush every 500 files or
+        # 2 seconds, and always on done/error/pause; checkpoints are
         # persisted every 8 MiB and on flush, so a force-stop loses
         # at most a few MiB of resume progress.
         self._pending_files: list[FoundFile] = []
@@ -183,9 +183,9 @@ class DeepScanClient:
 
     def _maybe_flush_store(self) -> None:
         with self._store_lock:
-            due = len(self._pending_files) >= 100 or (
+            due = len(self._pending_files) >= 500 or (
                 self._pending_files
-                and time.monotonic() - self._last_flush >= 1.0
+                and time.monotonic() - self._last_flush >= 2.0
             )
         if due:
             self._flush_store()

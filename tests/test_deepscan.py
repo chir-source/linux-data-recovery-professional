@@ -169,7 +169,7 @@ def test_deep_scan_page_finds_files(qapp, tmp_path):
         QApplication.processEvents()
         assert len(page.found) == 15
         assert "15 file(s) found" in page.status_label.text()
-        assert page.table.rowCount() == 15
+        assert page.model.rowCount() == 15
     finally:
         if page.client is not None and page.client.running:
             page.client.pause()
@@ -200,13 +200,20 @@ def test_drain_events_is_bounded_and_coalesces_progress(qapp):
     try:
         total_events = DRAIN_MAX_EVENTS * 4
         for i in range(total_events):
-            page._events.put(("progress", (i, total_events, 1, 1)))
+            page._events.put(("file", FoundFile(
+                path=f"/carved/{i:012d}.jpg", name=f"{i:012d}.jpg",
+                inode=str(i), size=1, is_dir=False, deleted=True,
+                status="signature found")))
+        page._pending_progress = (999, total_events, 1, 1)
         page._drain_events()
-        # Bounded: most events are still queued for later ticks, and
-        # only the latest progress in the batch was rendered.
+        # Bounded: most files still queued, progress still rendered.
         assert page._events.qsize() >= total_events - DRAIN_MAX_EVENTS
         assert page._last_progress is not None
-        assert page._last_progress[0] < DRAIN_MAX_EVENTS
+        assert page._last_progress[0] == 999
+        page._events.queue.clear()
+        page.found = []
+        page._found_paths = set()
+        page.model.clear()
 
         def make_file(n):
             return FoundFile(
@@ -218,7 +225,7 @@ def test_drain_events_is_bounded_and_coalesces_progress(qapp):
         page._on_files_batch([make_file(i) for i in range(200)])
         page._on_files_batch([make_file(i) for i in range(100, 300)])
         assert len(page.found) == 300  # duplicates deduped
-        assert page.table.rowCount() == 300
+        assert page.model.rowCount() == 300
     finally:
         page.close()
 
@@ -241,7 +248,7 @@ def test_client_batches_session_store_writes():
 
     store = FakeStore()
     client = DeepScanClient("/dev/null", session_id=7, store=store)  # type: ignore[arg-type]
-    for i in range(250):
+    for i in range(600):
         client._pending_files.append(FoundFile(
             path=f"/carved/{i:012d}.jpg", name=f"{i:012d}.jpg",
             inode=str(i), size=1, is_dir=False, deleted=True,
@@ -250,7 +257,7 @@ def test_client_batches_session_store_writes():
     client.checkpoint = 41 * 1024 * 1024
     client._maybe_flush_store()
     assert len(store.batches) == 1
-    assert len(store.batches[0]) == 250
+    assert len(store.batches[0]) == 600
     assert store.checkpoints == [41 * 1024 * 1024]
     # A second flush with nothing pending writes nothing more.
     client._flush_store()

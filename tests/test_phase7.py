@@ -276,13 +276,13 @@ def test_results_page_filters_and_previews(qapp, tmp_path):
     # Point the page at the test database instead of the app default.
     page.store = SessionStore(tmp_path / "ui.db")
     page.refresh()
-    assert page.table.rowCount() == 6
+    assert page.model.rowCount() == 6
     assert "6 of 6" in page.count_label.text()
     page.type_combo.setCurrentText("Images")
-    assert page.table.rowCount() == 2
+    assert page.model.rowCount() == 2
     page.type_combo.setCurrentText("All types")
     page.search_edit.setText("notes")
-    assert page.table.rowCount() == 1
+    assert page.model.rowCount() == 1
     assert page.shown[0].name == "notes.txt"
     page.search_edit.setText("")
     page.table.selectRow(0)

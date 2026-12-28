@@ -17,6 +17,7 @@ deadlocks Qt (seen once as a hung test run).
 from __future__ import annotations
 
 import queue
+import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer
@@ -28,9 +29,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QProgressBar,
+    QHeaderView,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
@@ -43,6 +44,7 @@ from ..core.quickscan import QuickScanError
 from ..core.report import write_recovery_report
 from ..core.safe_reader import source_warnings, validate_destination
 from ..core.sessions import FoundFile, SessionStore
+from .found_file_model import FoundFileTableModel
 
 log = get_logger(__name__)
 
@@ -52,8 +54,8 @@ log = get_logger(__name__)
 # even Pause was unclickable (v0.1.1, real Mint PC). Events beyond
 # the budget wait for the next tick (100 ms later); progress and
 # checkpoint events coalesce to the latest in each batch.
-DRAIN_MAX_EVENTS = 500
-DRAIN_BUDGET_SECONDS = 0.008
+DRAIN_MAX_EVENTS = 250
+DRAIN_BUDGET_SECONDS = 0.005
 
 
 def format_scan_status(offset: int, total: int, rate: int, eta: int,
@@ -97,6 +99,12 @@ class DeepScanPage(QWidget):
         # Events from the scanner's reader thread; drained on the GUI
         # thread by a timer (never touch widgets from that thread).
         self._events: queue.Queue = queue.Queue()
+        # Progress/checkpoint/terminal coalesce into slots (latest
+        # wins) instead of queueing behind thousands of file events,
+        # so progress and Pause stay live during a result flood.
+        self._pending_progress: tuple[int, int, int, int] | None = None
+        self._pending_checkpoint: int | None = None
+        self._terminal: tuple[str, object] | None = None
         self._drain_timer = QTimer(self)
         self._drain_timer.timeout.connect(self._drain_events)
         self._drain_timer.start(100)
@@ -183,12 +191,25 @@ class DeepScanPage(QWidget):
         self.status_label = QLabel("")
         layout.addWidget(self.status_label)
 
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(
-            ["", "Filename", "Offset", "Format", "Size", "Confidence / method"]
-        )
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        # Virtualised model/view: only visible rows are rendered, no
+        # per-row widgets/items (the v0.1.2 not-responding cause).
+        self.model = FoundFileTableModel([
+            ("Filename", lambda f: f.name),
+            ("Offset", lambda f: str(int(f.inode)) if f.inode else "—"),
+            ("Format", lambda f: f.name.rsplit(".", 1)[-1].upper()
+             if "." in f.name else "—"),
+            ("Size", lambda f: human_size(f.size)
+             if f.size is not None else "—"),
+            ("Confidence / method", lambda f: f.status),
+        ], checked_default=True, parent=self)
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setEditTriggers(QTableView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setColumnWidth(0, 32)
+        self.table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Stretch)
         layout.addWidget(self.table)
 
         select_row = QHBoxLayout()
@@ -288,7 +309,7 @@ class DeepScanPage(QWidget):
         self.found = []
         self._found_paths = set()
         self.checkpoint = 0
-        self.table.setRowCount(0)
+        self.model.clear()
         self._run_scan(start_offset=0, formats=formats)
 
     def _resume_scan(self) -> None:
@@ -312,43 +333,67 @@ class DeepScanPage(QWidget):
         # Callbacks run on the reader thread: only enqueue, never touch
         # widgets. _drain_events (GUI thread) applies them.
         self.client.on_file = lambda f: self._events.put(("file", f))
-        self.client.on_progress = lambda o, t, r, e: self._events.put(("progress", (o, t, r, e)))
-        self.client.on_checkpoint = lambda o: self._events.put(("checkpoint", o))
-        self.client.on_done = lambda n, b: self._events.put(("done", (n, b)))
-        self.client.on_error = lambda m: self._events.put(("error", m))
+        self._pending_progress = None
+        self._pending_checkpoint = None
+        self._terminal = None
+        self.client.on_progress = lambda o, t, r, e: setattr(
+            self, "_pending_progress", (o, t, r, e))
+        self.client.on_checkpoint = lambda o: setattr(
+            self, "_pending_checkpoint", o)
+        self.client.on_done = lambda n, b: setattr(
+            self, "_terminal", ("done", (n, b)))
+        self.client.on_error = lambda m: setattr(
+            self, "_terminal", ("error", m))
         try:
             self.client.start(start_offset=start_offset, formats=formats)
         except Exception as exc:
             self._on_error(str(exc))
 
     def _pause_scan(self) -> None:
+        """Pause without blocking the GUI thread.
+
+        client.pause() joins the reader thread (up to 10 s); calling
+        it here froze the window and Pause itself looked dead.
+        Terminate now, join/flush on a helper thread, and apply the
+        result via the terminal slot once queued files are drained.
+        """
+        if self.client is None or not self._scanning:
+            return
         self._scanning = False
-        if self.client is not None:
-            self.checkpoint = self.client.pause()
-            self.pause_button.setEnabled(False)
-            self.resume_button.setEnabled(True)
-            self.scan_button.setEnabled(True)
-            self.status_label.setText(
-                f"Paused at byte {self.checkpoint} ({human_size(self.checkpoint)}). "
-                f"{len(self.found)} file(s) found so far — Resume continues from here."
-            )
-            if self.session_id is not None:
-                self.store.set_status(self.session_id, "paused")
-            log.info("Deep scan paused at checkpoint %d", self.checkpoint)
+        self.pause_button.setEnabled(False)
+        self.status_label.setText("Pausing…")
+        client = self.client
+
+        def finish_pause() -> None:
+            checkpoint = client.pause()
+            self._terminal = ("paused", checkpoint)
+
+        threading.Thread(target=finish_pause, daemon=True).start()
+
+    def _on_paused(self, checkpoint: int) -> None:
+        self.checkpoint = checkpoint
+        self.resume_button.setEnabled(True)
+        self.scan_button.setEnabled(True)
+        self.recover_button.setEnabled(bool(self.found))
+        self.status_label.setText(
+            f"Paused at byte {checkpoint} ({human_size(checkpoint)}). "
+            f"{len(self.found)} file(s) found so far — Resume continues from here."
+        )
+        if self.session_id is not None:
+            self.store.set_status(self.session_id, "paused")
+        log.info("Deep scan paused at checkpoint %d", checkpoint)
 
     def _drain_events(self) -> None:
-        """Apply queued scanner events on the GUI thread, bounded.
+        """Apply queued found files on the GUI thread, bounded.
 
-        At most DRAIN_MAX_EVENTS events or DRAIN_BUDGET_SECONDS per
-        tick, whichever comes first; the rest wait for the next tick.
-        Progress/checkpoint events coalesce to the latest in the
-        batch, and found files are applied as one table batch.
+        At most DRAIN_MAX_EVENTS files or DRAIN_BUDGET_SECONDS per
+        tick; the rest wait 100 ms. Progress/checkpoint come from
+        coalescing slots, so they render every tick even while a
+        file backlog drains. Terminal events apply only once the
+        file queue is empty, so no found file is lost.
         """
         deadline = time.monotonic() + DRAIN_BUDGET_SECONDS
         files: list[FoundFile] = []
-        progress: tuple[int, int, int, int] | None = None
-        checkpoint: int | None = None
-        terminal: tuple[str, object] | None = None
         for _ in range(DRAIN_MAX_EVENTS):
             try:
                 kind, payload = self._events.get_nowait()
@@ -356,24 +401,23 @@ class DeepScanPage(QWidget):
                 break
             if kind == "file":
                 files.append(payload)
-            elif kind == "progress":
-                progress = payload
-            elif kind == "checkpoint":
-                checkpoint = payload
-            elif kind in ("done", "error"):
-                terminal = (kind, payload)
             if time.monotonic() >= deadline:
                 break
         if files:
             self._on_files_batch(files)
-        if checkpoint is not None:
-            self._on_checkpoint(checkpoint)
-        if progress is not None and terminal is None:
-            self._on_progress(*progress)
-        if terminal is not None:
-            kind, payload = terminal
+        if self._pending_checkpoint is not None:
+            self._on_checkpoint(self._pending_checkpoint)
+            self._pending_checkpoint = None
+        if self._pending_progress is not None and self._terminal is None:
+            self._on_progress(*self._pending_progress)
+            self._pending_progress = None
+        if self._terminal is not None and self._events.empty():
+            kind, payload = self._terminal
+            self._terminal = None
             if kind == "done":
                 self._on_done(*payload)  # type: ignore[arg-type]
+            elif kind == "paused":
+                self._on_paused(payload)  # type: ignore[arg-type]
             else:
                 self._on_error(payload)  # type: ignore[arg-type]
 
@@ -387,17 +431,8 @@ class DeepScanPage(QWidget):
             return
         for f in new:
             self._found_paths.add(f.path)
-        first_row = len(self.found)
         self.found.extend(new)
-        # Incremental append: only the new rows are built. Rebuilding
-        # the whole table per file was O(n^2) and hung the window.
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setRowCount(len(self.found))
-            for row, f in enumerate(new, start=first_row):
-                self._fill_row(row, f)
-        finally:
-            self.table.setUpdatesEnabled(True)
+        self.model.append_files(new)
 
     def _on_file(self, found: FoundFile) -> None:
         self._on_files_batch([found])
@@ -447,49 +482,16 @@ class DeepScanPage(QWidget):
             self.store.set_status(self.session_id, "failed")
 
     # -- results -------------------------------------------------------
-    def _fill_row(self, row: int, f: FoundFile) -> None:
-        checkbox = QCheckBox()
-        checkbox.setChecked(True)
-        self.table.setCellWidget(row, 0, checkbox)
-        self.table.setItem(row, 1, QTableWidgetItem(f.name))
-        self.table.setItem(
-            row, 2, QTableWidgetItem(str(int(f.inode)) if f.inode else "—")
-        )
-        ext = f.name.rsplit(".", 1)[-1].upper() if "." in f.name else "—"
-        self.table.setItem(row, 3, QTableWidgetItem(ext))
-        self.table.setItem(
-            row, 4, QTableWidgetItem(human_size(f.size) if f.size is not None else "—")
-        )
-        item = QTableWidgetItem(f.status)
-        if f.notes:
-            item.setToolTip(f.notes)
-        self.table.setItem(row, 5, item)
-
     def _fill_table(self) -> None:
-        """Full rebuild — only after recovery, never per found file."""
+        """Reset the model — only after recovery, never per file."""
         self._found_paths = {f.path for f in self.found}
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setRowCount(len(self.found))
-            for row, f in enumerate(self.found):
-                self._fill_row(row, f)
-        finally:
-            self.table.setUpdatesEnabled(True)
-        self.table.resizeColumnsToContents()
+        self.model.set_files(self.found)
 
     def _set_all_checked(self, checked: bool) -> None:
-        for row in range(self.table.rowCount()):
-            widget = self.table.cellWidget(row, 0)
-            if isinstance(widget, QCheckBox):
-                widget.setChecked(checked)
+        self.model.set_all_checked(checked)
 
     def _selected_files(self) -> list[FoundFile]:
-        selected = []
-        for row, f in enumerate(self.found):
-            widget = self.table.cellWidget(row, 0)
-            if isinstance(widget, QCheckBox) and widget.isChecked():
-                selected.append(f)
-        return selected
+        return self.model.selected_files()
 
     # -- recovery ------------------------------------------------------
     def _recover_selected(self) -> None:

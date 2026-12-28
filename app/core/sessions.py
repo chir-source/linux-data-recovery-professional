@@ -122,6 +122,7 @@ class SessionStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
         # Migration: databases created before Phase 7 have no mtime.
         cols = [row[1] for row in self._conn.execute(
@@ -187,23 +188,23 @@ class SessionStore:
         Returns the number of newly stored rows. Also refreshes the
         session's files_found count.
         """
-        added = 0
-        for f in files:
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO found_files"
-                " (session_id, path, name, inode, size, is_dir, deleted, status, sha256, mtime)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (session_id, f.path, f.name,
-                 str(f.inode) if f.inode is not None else None, f.size,
-                 1 if f.is_dir else 0, 1 if f.deleted else 0, f.status, f.sha256, f.mtime),
-            )
-            added += cur.rowcount
-        count = self._conn.execute(
-            "SELECT COUNT(*) FROM found_files WHERE session_id = ?", (session_id,)
-        ).fetchone()[0]
+        before = self._conn.total_changes
+        self._conn.executemany(
+            "INSERT OR IGNORE INTO found_files"
+            " (session_id, path, name, inode, size, is_dir, deleted, status, sha256, mtime)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(session_id, f.path, f.name,
+              str(f.inode) if f.inode is not None else None, f.size,
+              1 if f.is_dir else 0, 1 if f.deleted else 0, f.status,
+              f.sha256, f.mtime) for f in files],
+        )
+        added = self._conn.total_changes - before
+        # Incremental count: a COUNT(*) over a 100k-row session on
+        # every 500-file flush was pure overhead.
         self._conn.execute(
-            "UPDATE sessions SET files_found = ?, updated_at = ? WHERE id = ?",
-            (count, int(time.time()), session_id),
+            "UPDATE sessions SET files_found = files_found + ?,"
+            " updated_at = ? WHERE id = ?",
+            (added, int(time.time()), session_id),
         )
         self._conn.commit()
         return added

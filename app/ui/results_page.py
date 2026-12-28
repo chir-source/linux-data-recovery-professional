@@ -30,8 +30,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
+    QHeaderView,
+    QTableView,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -51,6 +51,7 @@ from ..core.logging_config import get_logger
 from ..core.preview import preview_file
 from ..core.safe_reader import validate_destination
 from ..core.sessions import FoundFile, Session, SessionStore
+from .found_file_model import FoundFileTableModel
 from .quickscan_page import RecoverWorker
 
 log = get_logger(__name__)
@@ -158,13 +159,29 @@ class ResultsPage(QWidget):
         layout.addWidget(self.count_label)
 
         # -- results table ---------------------------------------------
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(
-            ["", "Filename", "Folder", "Size", "Date", "Status", "Type"]
-        )
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        # Virtualised model/view (see found_file_model): reopening a
+        # 100k-file Deep Scan session must not build 700k items.
+        self.model = FoundFileTableModel([
+            ("Filename", lambda f: f.name),
+            ("Folder", lambda f: f.path.rsplit("/", 1)[0] or "/"),
+            ("Size", lambda f: human_size(f.size)
+             if f.size is not None else "—"),
+            ("Date", lambda f: _fmt_date(f.mtime)),
+            ("Status", lambda f: f.status),
+            ("Type", lambda f: file_type_group(f)),
+        ], checked_default=False, parent=self)
+        self.model.dataChanged.connect(
+            lambda *_: self._update_recover_button())
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setEditTriggers(QTableView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setColumnWidth(0, 32)
+        self.table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Stretch)
+        self.table.selectionModel().selectionChanged.connect(
+            lambda *_: self._on_selection_changed())
         layout.addWidget(self.table, stretch=1)
 
         select_row = QHBoxLayout()
@@ -289,21 +306,7 @@ class ResultsPage(QWidget):
         result: FilterResult = apply_filter(self.all_files, self._current_filter())
         sort_key = self.sort_combo.currentText().lower()
         self.shown = sort_files(result.files, sort_key)
-        self.table.setRowCount(len(self.shown))
-        for row, f in enumerate(self.shown):
-            check = QTableWidgetItem()
-            check.setCheckState(Qt.Unchecked)
-            self.table.setItem(row, 0, check)
-            self.table.setItem(row, 1, QTableWidgetItem(f.name))
-            folder = f.path.rsplit("/", 1)[0] or "/"
-            self.table.setItem(row, 2, QTableWidgetItem(folder))
-            self.table.setItem(row, 3, QTableWidgetItem(
-                human_size(f.size) if f.size is not None else "—"))
-            self.table.setItem(row, 4, QTableWidgetItem(_fmt_date(f.mtime)))
-            self.table.setItem(row, 5, QTableWidgetItem(f.status))
-            self.table.setItem(row, 6, QTableWidgetItem(file_type_group(f)))
-            if f.notes:
-                self.table.item(row, 1).setToolTip(f.notes)
+        self.model.set_files(self.shown)
         hidden = []
         if result.hidden_no_size:
             hidden.append(f"{result.hidden_no_size} hidden (no size recorded)")
@@ -315,27 +318,19 @@ class ResultsPage(QWidget):
         self._update_recover_button()
 
     def _set_all_checked(self, checked: bool) -> None:
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            if item is not None:
-                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self.model.set_all_checked(checked)
         self._update_recover_button()
 
     def _update_recover_button(self) -> None:
-        any_checked = any(
-            self.table.item(row, 0) is not None
-            and self.table.item(row, 0).checkState() == Qt.Checked
-            for row in range(self.table.rowCount()))
-        self.recover_button.setEnabled(any_checked and self.session is not None)
+        self.recover_button.setEnabled(
+            self.model.checked_count > 0 and self.session is not None)
 
     def _selected_files(self) -> list[FoundFile]:
-        return [self.shown[row] for row in range(self.table.rowCount())
-                if self.table.item(row, 0) is not None
-                and self.table.item(row, 0).checkState() == Qt.Checked]
+        return self.model.selected_files()
 
     # -- preview --------------------------------------------------------
     def _on_selection_changed(self) -> None:
-        selected = self.table.selectedItems()
+        selected = self.table.selectionModel().selectedRows()
         if not selected or self.session is None:
             return
         row = selected[0].row()
@@ -378,7 +373,7 @@ class ResultsPage(QWidget):
         from ..core.preview import read_found_head
         from .hex_viewer import HexViewerDialog
 
-        selected = self.table.selectedItems()
+        selected = self.table.selectionModel().selectedRows()
         if not selected or self.session is None:
             QMessageBox.information(self, "View hex", "Select a file first.")
             return

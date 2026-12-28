@@ -3,6 +3,23 @@
 All notable changes to Linux Data Recovery Professional are documented here.
 The format follows Keep a Changelog; versioning is semantic (MAJOR.MINOR.PATCH).
 
+## [0.1.3] — 2026-12-28
+
+### Fixed
+- Deep Scan window stopped responding on a real 279 GiB Mint
+  partition at 1.56% with 13,680 files found. Every result row
+  created a checkbox widget plus five table items (~82,000 objects),
+  so layout/paint saturated the GUI thread. Deep Scan and Recovery
+  Results now use a virtualised model/view that only renders
+  visible rows; 100,000+ results stay responsive.
+- Pause blocked the GUI thread while joining the scanner reader;
+  it now pauses in the background and the window stays live.
+- Progress/checkpoint updates no longer queue behind thousands of
+  file events (coalescing slots, latest wins); file draining is
+  bounded to 250 files / 5 ms per tick.
+- Session-database writes use bulk inserts in larger batches and
+  no longer run a COUNT(*) over the whole session per flush.
+
 ## [0.1.2] — 2026-12-16
 
 ### Fixed

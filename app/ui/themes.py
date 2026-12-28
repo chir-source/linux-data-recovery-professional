@@ -12,7 +12,7 @@ QPushButton:hover { background-color: #2563eb; }
 QPushButton:disabled { background-color: #3a3a4a; color: #888888; }
 QPushButton#secondary { background-color: #2e2e44; color: #e0e0e0;
     border: 1px solid #444466; }
-QTableWidget, QTextEdit, QLineEdit, QComboBox {
+QTableWidget, QTableView, QTextEdit, QLineEdit, QComboBox {
     background-color: #252536; color: #e0e0e0;
     border: 1px solid #444466; border-radius: 4px; }
 QHeaderView::section { background-color: #2e2e44; color: #e0e0e0;
@@ -40,7 +40,7 @@ QPushButton:hover { background-color: #2563eb; }
 QPushButton:disabled { background-color: #d1d5db; color: #6b7280; }
 QPushButton#secondary { background-color: #ffffff; color: #1f2937;
     border: 1px solid #d1d5db; }
-QTableWidget, QTextEdit, QLineEdit, QComboBox {
+QTableWidget, QTableView, QTextEdit, QLineEdit, QComboBox {
     background-color: #ffffff; color: #1f2937;
     border: 1px solid #d1d5db; border-radius: 4px; }
 QHeaderView::section { background-color: #e5e7eb; color: #1f2937;
