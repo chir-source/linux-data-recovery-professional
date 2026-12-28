@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Note: this licence covers the original code of this project only. External
-tools this application calls (The Sleuth Kit, TestDisk/PhotoRec, ntfs-3g,
-smartmontools, ddrescue, e2fsprogs) keep their own licences; they are not
-bundled or re-licenced here.
