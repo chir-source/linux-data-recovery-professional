@@ -15,7 +15,6 @@ import threading
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -35,6 +34,8 @@ from ..core.quickscan import QuickScanError, quick_scan_deleted, recover_files
 from ..core.report import write_recovery_report
 from ..core.safe_reader import source_warnings, validate_destination
 from ..core.sessions import FoundFile, SessionStore
+from .file_dialogs import choose_open_file, choose_recovery_destination
+from .recovery_worker import RecoverWorker
 
 log = get_logger(__name__)
 
@@ -55,23 +56,6 @@ class ScanWorker(QThread):
             if not self.cancel.is_set():
                 self.batch.emit(found)
             self.finished_ok.emit()
-        except QuickScanError as exc:
-            self.failed.emit(str(exc))
-
-
-class RecoverWorker(QThread):
-    done = Signal(list)
-    failed = Signal(str)
-
-    def __init__(self, source: str, files: list[FoundFile], dest: str):
-        super().__init__()
-        self.source = source
-        self.files = files
-        self.dest = dest
-
-    def run(self) -> None:
-        try:
-            self.done.emit(recover_files(self.source, self.files, self.dest))
         except QuickScanError as exc:
             self.failed.emit(str(exc))
 
@@ -193,8 +177,8 @@ class QuickScanPage(QWidget):
             self._set_source(path, "partition")
 
     def _pick_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Choose a disk image", "", "Disk images (*.img *.dd *.iso *.bin);;All files (*)"
+        path = choose_open_file(
+            self, "Choose a disk image", "Disk images (*.img *.dd *.iso *.bin);;All files (*)"
         )
         if path:
             self._set_source(path, "image")
@@ -257,6 +241,10 @@ class QuickScanPage(QWidget):
         self.worker.start()
 
     def _cancel_scan(self) -> None:
+        if self.recover_worker is not None and self.recover_worker.isRunning():
+            self.recover_worker.cancel()
+            self.status_label.setText("Cancelling recovery…")
+            return
         if self.worker is not None:
             self.worker.cancel.set()
             self.status_label.setText("Cancelling…")
@@ -327,7 +315,7 @@ class QuickScanPage(QWidget):
         selected = self._selected_files()
         if not selected or not self.source:
             return
-        dest = QFileDialog.getExistingDirectory(self, "Choose recovery destination")
+        dest = choose_recovery_destination(self, self.source)
         if not dest:
             return
         errors = validate_destination(self.source, dest)
@@ -336,14 +324,24 @@ class QuickScanPage(QWidget):
             return
         self.recover_button.setEnabled(False)
         self.status_label.setText(f"Recovering {len(selected)} file(s) to {dest}…")
+        self.progress.setRange(0, len(selected))
+        self.progress.setValue(0)
         self.progress.show()
+        self.cancel_button.setEnabled(True)
         self.recover_worker = RecoverWorker(self.source, selected, dest)
+        self.recover_worker.progress.connect(self._on_recover_progress)
         self.recover_worker.done.connect(lambda r: self._on_recovered(r, dest))
         self.recover_worker.failed.connect(self._on_scan_failed)
         self.recover_worker.start()
 
+    def _on_recover_progress(self, done: int, total: int, name: str) -> None:
+        self.progress.setValue(done)
+        self.status_label.setText(f"Recovering {done} of {total}: {name}")
+
     def _on_recovered(self, results: list[FoundFile], dest: str) -> None:
         self.progress.hide()
+        self.progress.setRange(0, 0)
+        self.cancel_button.setEnabled(False)
         self.recover_button.setEnabled(True)
         if self.session_id is not None:
             for f in results:

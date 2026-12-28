@@ -15,7 +15,6 @@ import threading
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -40,6 +39,7 @@ from ..core.imaging import (
 )
 from ..core.logging_config import get_logger
 from ..core.safe_reader import source_warnings
+from .file_dialogs import choose_save_file
 
 log = get_logger(__name__)
 
@@ -228,9 +228,9 @@ class ImagingPage(QWidget):
             self._set_source(path)
 
     def _pick_dest(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save disk image as", "disk.img",
-            "Disk images (*.img *.dd *.bin);;All files (*)")
+        path = choose_save_file(
+            self, "Save disk image as",
+            "Disk images (*.img *.dd *.bin);;All files (*)", "disk.img")
         if path:
             self.dest = path
             self.dest_label.setText(f"Image file: {path}")

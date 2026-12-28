@@ -23,7 +23,6 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
-    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -36,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.deepscan import DeepScanClient, FORMAT_EXTENSIONS, recover_carved
+from ..core.deepscan import DeepScanClient, FORMAT_EXTENSIONS, recover_carved_files
 from ..core.devices import enumerate_devices, human_size
 from ..core.filesystems import blkid_type, identify_source
 from ..core.logging_config import get_logger
@@ -44,7 +43,9 @@ from ..core.quickscan import QuickScanError
 from ..core.report import write_recovery_report
 from ..core.safe_reader import source_warnings, validate_destination
 from ..core.sessions import FoundFile, SessionStore
+from .file_dialogs import choose_open_file, choose_recovery_destination
 from .found_file_model import FoundFileTableModel
+from .recovery_worker import RecoverWorker
 
 log = get_logger(__name__)
 
@@ -91,6 +92,7 @@ class DeepScanPage(QWidget):
         self.found: list[FoundFile] = []
         self._found_paths: set[str] = set()
         self.client: DeepScanClient | None = None
+        self.recover_worker: RecoverWorker | None = None
         self.checkpoint = 0
         self.total = 0
         self._scanning = False
@@ -256,8 +258,8 @@ class DeepScanPage(QWidget):
             self._set_source(path, "partition")
 
     def _pick_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Choose a disk image", "", "Disk images (*.img *.dd *.iso *.bin);;All files (*)"
+        path = choose_open_file(
+            self, "Choose a disk image", "Disk images (*.img *.dd *.iso *.bin);;All files (*)"
         )
         if path:
             self._set_source(path, "image")
@@ -357,6 +359,11 @@ class DeepScanPage(QWidget):
         Terminate now, join/flush on a helper thread, and apply the
         result via the terminal slot once queued files are drained.
         """
+        if self.recover_worker is not None and self.recover_worker.isRunning():
+            self.recover_worker.cancel()
+            self.pause_button.setEnabled(False)
+            self.status_label.setText("Cancelling recovery…")
+            return
         if self.client is None or not self._scanning:
             return
         self._scanning = False
@@ -498,21 +505,47 @@ class DeepScanPage(QWidget):
         selected = self._selected_files()
         if not selected or not self.source:
             return
-        dest = QFileDialog.getExistingDirectory(self, "Choose recovery destination")
+        dest = choose_recovery_destination(self, self.source)
         if not dest:
             return
         errors = validate_destination(self.source, dest)
         if errors:
             QMessageBox.critical(self, "Unsafe destination", "\n".join(errors))
             return
-        results = []
-        for f in selected:
-            try:
-                results.append(recover_carved(self.source, f, dest))
-            except QuickScanError as exc:
-                f.status = "failed"
-                f.notes = (f.notes or "") + f" {exc}"
-                results.append(f)
+        # Copy on a worker thread with progress + cancel: doing this
+        # in the button handler froze the window for the whole copy.
+        self.recover_button.setEnabled(False)
+        self.pause_button.setText("Cancel recovery")
+        self.pause_button.setEnabled(True)
+        self.progress.setRange(0, len(selected))
+        self.progress.setValue(0)
+        self.status_label.setText(
+            f"Recovering {len(selected)} file(s) to {dest}…")
+        self.recover_worker = RecoverWorker(
+            self.source, selected, dest, recover_fn=recover_carved_files)
+        self.recover_worker.progress.connect(self._on_recover_progress)
+        self.recover_worker.done.connect(
+            lambda r: self._on_recovered(r, dest))
+        self.recover_worker.failed.connect(self._on_recover_failed)
+        self.recover_worker.start()
+
+    def _on_recover_progress(self, done: int, total: int, name: str) -> None:
+        self.progress.setValue(done)
+        self.status_label.setText(f"Recovering {done} of {total}: {name}")
+
+    def _on_recover_failed(self, message: str) -> None:
+        self._finish_recovery_ui()
+        self.status_label.setText(f"Recovery failed: {message}")
+
+    def _finish_recovery_ui(self) -> None:
+        self.pause_button.setText("Pause")
+        self.pause_button.setEnabled(False)
+        self.progress.setRange(0, 10000)
+        self.progress.setValue(0)
+        self.recover_button.setEnabled(bool(self.found))
+
+    def _on_recovered(self, results: list[FoundFile], dest: str) -> None:
+        cancelled = bool(self.recover_worker and self.recover_worker.cancelled)
         if self.session_id is not None:
             for f in results:
                 self.store.update_found_file_status(
@@ -520,13 +553,21 @@ class DeepScanPage(QWidget):
                 )
             session = self.store.get_session(self.session_id)
             if session is not None:
+                from ..core.ownership import chown_to_invoking
                 write_recovery_report(session, results, dest)
+                chown_to_invoking(f"{dest}/recovery-report.txt")
+                chown_to_invoking(f"{dest}/recovery-report.json")
         ok = sum(1 for f in results if f.status == "successfully recovered")
         partial = sum(1 for f in results if f.status == "partially recoverable")
         failed = sum(1 for f in results if f.status == "failed")
+        self._finish_recovery_ui()
         self.status_label.setText(
-            f"Recovery finished: {ok} recovered, {partial} partial, {failed} failed. "
+            ("Recovery cancelled. " if cancelled else "Recovery finished: ")
+            + f"{ok} recovered, {partial} partial, {failed} failed. "
             f"A report was written to {dest}."
         )
-        self.found = results
+        # Merge statuses back without dropping unrecovered results.
+        by_path = {f.path: f for f in results}
+        self.found = [by_path.get(f.path, f) for f in self.found]
         self._fill_table()
+        self.recover_button.setEnabled(bool(self.found))

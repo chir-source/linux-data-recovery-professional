@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
-    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QHeaderView,
@@ -51,8 +51,9 @@ from ..core.logging_config import get_logger
 from ..core.preview import preview_file
 from ..core.safe_reader import validate_destination
 from ..core.sessions import FoundFile, Session, SessionStore
+from .file_dialogs import choose_directory, choose_recovery_destination
 from .found_file_model import FoundFileTableModel
-from .quickscan_page import RecoverWorker
+from .recovery_worker import RecoverWorker
 
 log = get_logger(__name__)
 
@@ -207,6 +208,18 @@ class ResultsPage(QWidget):
         self.recover_button.clicked.connect(self._recover_selected)
         select_row.addWidget(self.recover_button)
         layout.addLayout(select_row)
+        recover_row = QHBoxLayout()
+        self.recover_progress = QProgressBar()
+        self.recover_progress.hide()
+        recover_row.addWidget(self.recover_progress, stretch=1)
+        self.recover_cancel = QPushButton("Cancel recovery")
+        self.recover_cancel.setObjectName("secondary")
+        self.recover_cancel.setEnabled(False)
+        self.recover_cancel.clicked.connect(self._cancel_recovery)
+        recover_row.addWidget(self.recover_cancel)
+        layout.addLayout(recover_row)
+        self.recover_status = QLabel("")
+        layout.addWidget(self.recover_status)
 
         # -- preview ----------------------------------------------------
         preview_box = QGroupBox("Preview")
@@ -402,8 +415,7 @@ class ResultsPage(QWidget):
 
         from ..core.duplicates import find_duplicates
 
-        folder = QFileDialog.getExistingDirectory(
-            self, "Find duplicates in folder")
+        folder = choose_directory(self, "Find duplicates in folder")
         if not folder:
             return
 
@@ -465,7 +477,7 @@ class ResultsPage(QWidget):
         files = self._selected_files()
         if not files:
             return
-        dest = QFileDialog.getExistingDirectory(self, "Choose a recovery destination")
+        dest = choose_recovery_destination(self, self.session.source_path)
         if not dest:
             return
         errors = validate_destination(self.session.source_path, dest)
@@ -473,12 +485,31 @@ class ResultsPage(QWidget):
             QMessageBox.warning(self, "Unsafe destination", "\n".join(errors))
             return
         self.recover_button.setEnabled(False)
+        self.recover_progress.setRange(0, len(files))
+        self.recover_progress.setValue(0)
+        self.recover_progress.show()
+        self.recover_cancel.setEnabled(True)
+        self.recover_status.setText(
+            f"Recovering {len(files)} file(s) to {dest}…")
         self.recover_worker = RecoverWorker(self.session.source_path, files, dest)
+        self.recover_worker.progress.connect(self._recover_progress)
         self.recover_worker.done.connect(self._recover_done)
         self.recover_worker.failed.connect(self._recover_failed)
         self.recover_worker.start()
 
+    def _recover_progress(self, done: int, total: int, name: str) -> None:
+        self.recover_progress.setValue(done)
+        self.recover_status.setText(f"Recovering {done} of {total}: {name}")
+
+    def _cancel_recovery(self) -> None:
+        if self.recover_worker is not None and self.recover_worker.isRunning():
+            self.recover_worker.cancel()
+            self.recover_cancel.setEnabled(False)
+            self.recover_status.setText("Cancelling recovery…")
+
     def _recover_done(self, results: list[FoundFile]) -> None:
+        self.recover_progress.hide()
+        self.recover_cancel.setEnabled(False)
         if self.session is None:
             return
         recovered = sum(1 for f in results if f.status == "successfully recovered")
@@ -494,5 +525,7 @@ class ResultsPage(QWidget):
         self._update_recover_button()
 
     def _recover_failed(self, message: str) -> None:
+        self.recover_progress.hide()
+        self.recover_cancel.setEnabled(False)
         QMessageBox.warning(self, "Recovery failed", message)
         self._update_recover_button()

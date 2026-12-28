@@ -289,6 +289,7 @@ def recover_file(
     found: FoundFile,
     dest_root: str,
     chunk_size: int = 1024 * 1024,
+    cancel_event=None,
 ) -> FoundFile:
     """Recover one file to ``dest_root`` (structure preserved).
 
@@ -346,6 +347,14 @@ def recover_file(
         assert proc.stdout is not None
         with open(dest, "wb") as out:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    proc.kill()
+                    proc.communicate()
+                    out.close()
+                    dest.unlink(missing_ok=True)
+                    found.status = "failed"
+                    found.notes = (found.notes or "") + " Cancelled by user."
+                    return found
                 chunk = proc.stdout.read(chunk_size)
                 if not chunk:
                     break
@@ -374,19 +383,30 @@ def recover_file(
 
 
 def recover_files(
-    source: str, files: list[FoundFile], dest_root: str
+    source: str, files: list[FoundFile], dest_root: str,
+    progress=None, cancel_event=None,
 ) -> list[FoundFile]:
-    """Recover several files; one failure never stops the rest."""
+    """Recover several files; one failure never stops the rest.
+
+    ``progress(done, total, name)`` is called after each file and
+    ``cancel_event`` (a threading.Event) stops the batch between
+    files; files not reached are simply not in the results."""
     results: list[FoundFile] = []
-    for found in files:
+    total = len(files)
+    for index, found in enumerate(files):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         if found.is_dir:
             # Recreate the folder so recovered files keep their structure.
             _safe_dest_path(dest_root, found.path).mkdir(parents=True, exist_ok=True)
             continue
         try:
-            results.append(recover_file(source, found, dest_root))
+            results.append(recover_file(source, found, dest_root,
+                                        cancel_event=cancel_event))
         except QuickScanError as exc:
             found.status = "failed"
             log.warning("Recovery failed for %s: %s", found.path, exc)
             results.append(found)
+        if progress is not None:
+            progress(index + 1, total, found.name)
     return results

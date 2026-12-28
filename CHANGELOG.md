@@ -3,6 +3,21 @@
 All notable changes to Linux Data Recovery Professional are documented here.
 The format follows Keep a Changelog; versioning is semantic (MAJOR.MINOR.PATCH).
 
+## [0.1.4] — 2026-12-28
+
+### Fixed
+- App froze when choosing a recovery destination on a real Mint PC.
+  The app runs as root under pkexec and Qt's native file dialog talks
+  to the invoking user's xdg-desktop portal/D-Bus session, which root
+  cannot reach. All file dialogs now use Qt's built-in non-native
+  dialog, and recovery offers a one-click default folder
+  (`~/RecoveredFiles` in the invoking user's home).
+- Deep Scan recovery copied files synchronously on the GUI thread.
+  Recovery now runs in a background worker with progress and Cancel
+  on Deep Scan, Quick Scan and Recovery Results.
+- Recovered files and reports are handed back to the invoking user
+  instead of staying owned by root.
+
 ## [0.1.3] — 2026-12-28
 
 ### Fixed

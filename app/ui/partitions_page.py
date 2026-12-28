@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -29,6 +28,7 @@ from ..core.devices import enumerate_devices, human_size
 from ..core.logging_config import get_logger
 from ..core.partitions import Partition, detect_table, run_mmls, scan_signatures
 from ..core.safe_reader import source_warnings
+from .file_dialogs import choose_open_file, choose_save_file
 
 log = get_logger(__name__)
 
@@ -158,8 +158,8 @@ class PartitionPage(QWidget):
             self._set_source(path)
 
     def _pick_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Choose a disk image", "", "Disk images (*.img *.dd *.iso *.bin);;All files (*)"
+        path = choose_open_file(
+            self, "Choose a disk image", "Disk images (*.img *.dd *.iso *.bin);;All files (*)"
         )
         if path:
             self._set_source(path)
@@ -262,9 +262,9 @@ class PartitionPage(QWidget):
     def _export_report(self) -> None:
         if not self.source:
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save partition report", "partition-report.txt",
-            "Text files (*.txt);;All files (*)",
+        path = choose_save_file(
+            self, "Save partition report",
+            "Text files (*.txt);;All files (*)", "partition-report.txt",
         )
         if not path:
             return

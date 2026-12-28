@@ -242,7 +242,7 @@ def run_carve_sync(source: str, start_offset: int = 0,
     return found, stats
 
 
-def recover_carved(source: str, found: FoundFile, dest_root: str) -> FoundFile:
+def recover_carved(source: str, found: FoundFile, dest_root: str, cancel_event=None) -> FoundFile:
     """Read the carved byte span back through SafeReader and write it to
     ``dest_root`` under its synthetic name, hash-verifying the result."""
     errors = validate_destination(source, dest_root)
@@ -264,6 +264,12 @@ def recover_carved(source: str, found: FoundFile, dest_root: str) -> FoundFile:
         with SafeReader(source) as reader:
             with open(dest, "wb") as out:
                 while written < expected:
+                    if cancel_event is not None and cancel_event.is_set():
+                        out.close()
+                        dest.unlink(missing_ok=True)
+                        found.status = "failed"
+                        found.notes = (found.notes or "") + " Cancelled by user."
+                        return found
                     chunk = reader.read_at(offset + written, min(1024 * 1024, expected - written))
                     if not chunk:
                         break
@@ -288,3 +294,24 @@ def recover_carved(source: str, found: FoundFile, dest_root: str) -> FoundFile:
         if dest.exists():
             dest.unlink(missing_ok=True)
     return found
+
+
+def recover_carved_files(source: str, files: list[FoundFile], dest_root: str,
+                         progress=None, cancel_event=None) -> list[FoundFile]:
+    """Recover carved files as a batch (worker-thread friendly):
+    progress after each file, cancel between files and chunks."""
+    results: list[FoundFile] = []
+    total = len(files)
+    for index, found in enumerate(files):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        try:
+            results.append(recover_carved(source, found, dest_root,
+                                          cancel_event=cancel_event))
+        except Exception as exc:  # noqa: BLE001 — one file never stops the batch
+            found.status = "failed"
+            found.notes = (found.notes or "") + f" {exc}"
+            results.append(found)
+        if progress is not None:
+            progress(index + 1, total, found.name)
+    return results
