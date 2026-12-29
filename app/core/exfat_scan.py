@@ -26,6 +26,7 @@ import struct
 
 from .safe_reader import SafeReader, validate_destination
 from .sessions import FoundFile
+from .verified_write import fsync_stream, verify_recovered_file
 
 ENTRY_FILE = 0x85
 ENTRY_STREAM = 0xC0
@@ -175,9 +176,11 @@ def recover_exfat_deleted(source: str, found: FoundFile, dest_root: str) -> Foun
     if errors:
         raise QuickScanError("; ".join(errors))
     dest = _safe_dest_path(dest_root, found.path)
+    found.recovered_path = str(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        raise QuickScanError(f"Destination file already exists: {dest}")
+        raise QuickScanError(
+            f"Destination file already exists, not overwritten: {dest}")
 
     try:
         vol = ExfatVolume(source)
@@ -199,10 +202,12 @@ def recover_exfat_deleted(source: str, found: FoundFile, dest_root: str) -> Foun
         expected = found.size if found.size is not None else entry["size"]
         first = entry["first_cluster"]
         if expected == 0:
-            dest.touch()
-            found.status = "successfully recovered"
+            # Genuinely empty original: still write, fsync and verify
+            # the exact zero-byte file on disk before calling it done.
+            with open(dest, "wb") as out:
+                fsync_stream(out)
             found.sha256 = hashlib.sha256(b"").hexdigest()
-            return found
+            return verify_recovered_file(found, dest, 0, 0)
         if first < 2:
             found.status = "failed"
             found.notes = (found.notes or "") + " File has no data clusters."
@@ -237,33 +242,28 @@ def recover_exfat_deleted(source: str, found: FoundFile, dest_root: str) -> Foun
                             stopped_reason = "the FAT chain ended early"
                         break
                     cluster = nxt
+            fsync_stream(out)
         found.sha256 = hasher.hexdigest() if written else None
         if written == 0:
-            dest.unlink(missing_ok=True)
-            found.status = "failed"
             found.notes = (
                 (found.notes or "")
                 + f" First cluster was reused ({stopped_reason}); nothing "
                 "of this file could be recovered without returning "
                 "another file's data."
             )
-            return found
-        if written < expected:
-            found.status = "partially recoverable"
+        elif written < expected:
             found.notes = (
                 (found.notes or "")
                 + f" Recovered {written} of {expected} bytes from "
                 f"{clusters_read} still-free cluster(s); stopped because "
                 f"{stopped_reason}."
             )
-        else:
-            found.status = "successfully recovered"
-            if not entry["no_fat_chain"]:
-                found.notes = (
-                    (found.notes or "")
-                    + " Recovered by following the file's FAT chain "
-                    "(which exFAT deletion leaves intact)."
-                )
-        return found
+        elif not entry["no_fat_chain"]:
+            found.notes = (
+                (found.notes or "")
+                + " Recovered by following the file's FAT chain "
+                "(which exFAT deletion leaves intact)."
+            )
+        return verify_recovered_file(found, dest, written, expected)
     finally:
         vol.close()

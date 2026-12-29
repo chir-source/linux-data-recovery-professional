@@ -47,6 +47,7 @@ from .filesystems import identify_source
 from .logging_config import get_logger
 from .safe_reader import validate_destination
 from .sessions import FoundFile
+from .verified_write import fsync_stream, verify_recovered_file
 
 log = get_logger(__name__)
 
@@ -333,9 +334,11 @@ def recover_file(
     if icat is None:
         raise QuickScanError("The Sleuth Kit (icat) is not installed.")
     dest = _safe_dest_path(dest_root, found.path)
+    found.recovered_path = str(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        raise QuickScanError(f"Destination file already exists: {dest}")
+        raise QuickScanError(
+            f"Destination file already exists, not overwritten: {dest}")
 
     hasher = hashlib.sha256()
     written = 0
@@ -353,6 +356,7 @@ def recover_file(
                     out.close()
                     dest.unlink(missing_ok=True)
                     found.status = "failed"
+                    found.verified_bytes = None
                     found.notes = (found.notes or "") + " Cancelled by user."
                     return found
                 chunk = proc.stdout.read(chunk_size)
@@ -361,25 +365,22 @@ def recover_file(
                 hasher.update(chunk)
                 out.write(chunk)
                 written += len(chunk)
+            fsync_stream(out)
         _, stderr = proc.communicate()
     except OSError as exc:
         raise QuickScanError(f"Could not run icat: {exc}") from exc
 
-    if proc.returncode != 0 and written == 0:
-        dest.unlink(missing_ok=True)
-        found.status = "failed"
-        log.warning("Recovery failed for %s: icat exit %s (%s)",
-                    found.path, proc.returncode, stderr.decode(errors="replace").strip())
-        return found
-    found.sha256 = hasher.hexdigest()
-    if found.size is not None and written != found.size:
-        found.status = "partially recoverable"
-        log.warning("Partial recovery for %s: got %d of %d bytes",
-                    found.path, written, found.size)
-    else:
-        found.status = "successfully recovered"
-        log.info("Recovered %s (%d bytes, sha256 %s)", found.path, written, found.sha256)
-    return found
+    if proc.returncode != 0:
+        found.notes = ((found.notes or "")
+                       + f" icat exited with code {proc.returncode}: "
+                       + stderr.decode(errors="replace").strip()).strip()
+        log.warning("icat exit %s for %s (%d bytes written)",
+                    proc.returncode, found.path, written)
+    found.sha256 = hasher.hexdigest() if written else None
+    # Never trust the streamed count alone: verify the exact file on
+    # disk (exists, regular, size == written == expected). A zero-byte
+    # or mismatched result is a loud failure, not a success.
+    return verify_recovered_file(found, dest, written, found.size)
 
 
 def recover_files(
@@ -405,6 +406,8 @@ def recover_files(
                                         cancel_event=cancel_event))
         except QuickScanError as exc:
             found.status = "failed"
+            found.verified_bytes = None
+            found.notes = ((found.notes or "") + f" {exc}").strip()
             log.warning("Recovery failed for %s: %s", found.path, exc)
             results.append(found)
         if progress is not None:

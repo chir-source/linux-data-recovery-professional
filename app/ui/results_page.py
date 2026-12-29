@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
@@ -29,7 +30,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QSpinBox,
     QHeaderView,
     QTableView,
     QTextEdit,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.devices import human_size
+from ..core.deepscan import recover_carved_files
 from ..core.filters import (
     ALL_STATUSES,
     TYPE_GROUPS,
@@ -47,13 +48,16 @@ from ..core.filters import (
     file_type_group,
     sort_files,
 )
+from ..core.report import write_recovery_report
 from ..core.logging_config import get_logger
 from ..core.preview import preview_file
 from ..core.safe_reader import validate_destination
 from ..core.sessions import FoundFile, Session, SessionStore
 from .file_dialogs import choose_directory, choose_recovery_destination
 from .found_file_model import FoundFileTableModel
+from .recovery_completion import completion_counts, show_recovery_completion
 from .recovery_worker import RecoverWorker
+from .size_filter_widget import SizeFilterWidget
 
 log = get_logger(__name__)
 
@@ -123,19 +127,13 @@ class ResultsPage(QWidget):
         filters_layout.addWidget(self.deleted_combo)
         layout.addWidget(filters_box)
 
+        # Ignore-by-size: presets + custom KB/MB, persisted and
+        # shared with Quick/Deep Scan; also enforced at recovery.
+        self.size_filter_widget = SizeFilterWidget()
+        self.size_filter_widget.changed.connect(self._apply_filters)
+        layout.addWidget(self.size_filter_widget)
+
         size_row = QHBoxLayout()
-        size_row.addWidget(QLabel("Size (KB):"))
-        self.min_size_spin = QSpinBox()
-        self.min_size_spin.setRange(0, 1_000_000_000)
-        self.min_size_spin.setSpecialValueText("any")
-        self.min_size_spin.valueChanged.connect(self._apply_filters)
-        size_row.addWidget(self.min_size_spin)
-        size_row.addWidget(QLabel("to"))
-        self.max_size_spin = QSpinBox()
-        self.max_size_spin.setRange(0, 1_000_000_000)
-        self.max_size_spin.setSpecialValueText("any")
-        self.max_size_spin.valueChanged.connect(self._apply_filters)
-        size_row.addWidget(self.max_size_spin)
         self.date_check = QCheckBox("Date from")
         self.date_check.stateChanged.connect(self._apply_filters)
         size_row.addWidget(self.date_check)
@@ -295,8 +293,7 @@ class ResultsPage(QWidget):
         statuses = set() if status == "All statuses" else {status}
         deleted = self.deleted_combo.currentText()
         deleted_only = {"Deleted only": True, "Live only": False}.get(deleted)
-        min_size = self.min_size_spin.value()
-        max_size = self.max_size_spin.value()
+        size_filter = self.size_filter_widget.size_filter()
         date_from = date_to = None
         if self.date_check.isChecked():
             start = datetime.combine(self.date_from.date().toPython(),
@@ -307,8 +304,8 @@ class ResultsPage(QWidget):
         return FileFilter(
             type_group=type_group,
             name_contains=self.search_edit.text().strip() or None,
-            min_size=min_size * 1024 if min_size else None,
-            max_size=max_size * 1024 if max_size else None,
+            min_size=size_filter.min_bytes,
+            max_size=size_filter.max_bytes,
             date_from=date_from,
             date_to=date_to,
             statuses=statuses,
@@ -321,6 +318,13 @@ class ResultsPage(QWidget):
         self.shown = sort_files(result.files, sort_key)
         self.model.set_files(self.shown)
         hidden = []
+        # Count only — browsing must not mutate file statuses.
+        size_filter = self.size_filter_widget.size_filter()
+        size_skipped = sum(
+            1 for f in self.all_files
+            if not f.is_dir and size_filter.skip_reason(f.size))
+        if size_skipped:
+            hidden.append(f"{size_skipped} ignored by the size filter")
         if result.hidden_no_size:
             hidden.append(f"{result.hidden_no_size} hidden (no size recorded)")
         if result.hidden_no_date:
@@ -477,9 +481,13 @@ class ResultsPage(QWidget):
         files = self._selected_files()
         if not files:
             return
+        size_filter = self.size_filter_widget.valid_or_warn(self)
+        if size_filter is None:
+            return
         dest = choose_recovery_destination(self, self.session.source_path)
         if not dest:
             return
+        dest = str(Path(dest).expanduser().absolute())
         errors = validate_destination(self.session.source_path, dest)
         if errors:
             QMessageBox.warning(self, "Unsafe destination", "\n".join(errors))
@@ -491,9 +499,17 @@ class ResultsPage(QWidget):
         self.recover_cancel.setEnabled(True)
         self.recover_status.setText(
             f"Recovering {len(files)} file(s) to {dest}…")
-        self.recover_worker = RecoverWorker(self.session.source_path, files, dest)
+        # Deep Scan sessions hold carved byte spans: they must go
+        # through carved recovery, not icat. Quick sessions use the
+        # filesystem readers.
+        recover_fn = (recover_carved_files
+                      if self.session.scan_type == "deep" else None)
+        self.recover_worker = RecoverWorker(
+            self.session.source_path, files, dest,
+            recover_fn=recover_fn, size_filter=size_filter)
         self.recover_worker.progress.connect(self._recover_progress)
-        self.recover_worker.done.connect(self._recover_done)
+        self.recover_worker.done.connect(
+            lambda r: self._recover_done(r, dest))
         self.recover_worker.failed.connect(self._recover_failed)
         self.recover_worker.start()
 
@@ -507,22 +523,34 @@ class ResultsPage(QWidget):
             self.recover_cancel.setEnabled(False)
             self.recover_status.setText("Cancelling recovery…")
 
-    def _recover_done(self, results: list[FoundFile]) -> None:
+    def _recover_done(self, results: list[FoundFile], dest: str) -> None:
         self.recover_progress.hide()
         self.recover_cancel.setEnabled(False)
         if self.session is None:
             return
-        recovered = sum(1 for f in results if f.status == "successfully recovered")
-        partial = sum(1 for f in results if f.status == "partially recoverable")
-        failed = len(results) - recovered - partial
+        cancelled = bool(self.recover_worker and self.recover_worker.cancelled)
         for f in results:
             self.store.update_found_file_status(
-                self.session.id, f.path, f.status, f.sha256)
-        QMessageBox.information(
-            self, "Recovery finished",
-            f"{recovered} recovered, {partial} partially recoverable, {failed} failed.")
+                self.session.id, f.path, f.status, f.sha256,
+                f.recovered_path, f.verified_bytes)
+        report_paths = None
+        report_error = None
+        try:
+            report_paths = write_recovery_report(self.session, results, dest)
+        except OSError as exc:
+            report_error = str(exc)
+        counts = completion_counts(results)
+        self.recover_status.setText(
+            f"Recovery finished: {counts['recovered']} recovered and "
+            f"verified, {counts['partial']} partial, {counts['failed']} "
+            f"failed, {counts['skipped']} skipped by size filter. "
+            f"Destination folder (exact): {dest}"
+            + (f" Report error: {report_error}" if report_error else ""))
         self._load_session(self.session)
         self._update_recover_button()
+        show_recovery_completion(self, results, dest, report_paths,
+                                 cancelled=cancelled,
+                                 report_error=report_error)
 
     def _recover_failed(self, message: str) -> None:
         self.recover_progress.hide()

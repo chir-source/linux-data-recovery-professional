@@ -168,7 +168,7 @@ def test_deep_scan_page_finds_files(qapp, tmp_path):
         page._drain_events()
         QApplication.processEvents()
         assert len(page.found) == 15
-        assert "15 file(s) found" in page.status_label.text()
+        assert "15 file(s) shown, 0 ignored by the size filter" in page.status_label.text()
         assert page.model.rowCount() == 15
     finally:
         if page.client is not None and page.client.running:

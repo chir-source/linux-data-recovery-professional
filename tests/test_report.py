@@ -36,7 +36,7 @@ def test_report_files_are_written(tmp_path):
     paths = write_recovery_report(session, files, str(dest))
     assert len(paths) == 2
     txt = (dest / "recovery-report.txt").read_text()
-    assert "Successfully recovered: 1" in txt
+    assert "Successfully recovered (verified on disk): 1" in txt
     assert "Failed: 1" in txt
     assert "a.txt" in txt
     data = json.loads((dest / "recovery-report.json").read_text())

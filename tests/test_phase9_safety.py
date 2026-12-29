@@ -125,18 +125,31 @@ def test_no_sudo_shell_or_network_in_app_code():
     stripped before scanning, so only executable code is checked.
     Qt's ``dialog.exec()`` / ``app.exec()`` are method calls, not
     Python's ``exec()`` builtin — the regex excludes ``.exec(``."""
+    import io
     import re
+    import tokenize
 
     root = Path(__file__).resolve().parents[1] / "app"
     banned_substrings = ("sudo", "pkexec", "socket", "urllib", "requests",
                          "http.client", "shell=True", "os.system")
     banned_calls = [re.compile(r"(?<![\w.])eval\s*\("),
                     re.compile(r"(?<![\w.])exec\s*\(")]
-    string_literal = re.compile(r'"[^"\n]*"|\'[^\'\n]*\'')
     offenders = []
     for py in root.rglob("*.py"):
-        for lineno, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
-            code = string_literal.sub("", line.split("#", 1)[0])
+        # Blank out every string literal (docstrings included) and
+        # comment with the real tokenizer, preserving line numbers —
+        # a line regex cannot tell a docstring mentioning pkexec
+        # from code invoking it.
+        source = py.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type in (tokenize.STRING, tokenize.COMMENT):
+                for row in range(tok.start[0], tok.end[0] + 1):
+                    line = lines[row - 1]
+                    start = tok.start[1] if row == tok.start[0] else 0
+                    end = tok.end[1] if row == tok.end[0] else len(line)
+                    lines[row - 1] = line[:start] + " " * (end - start) + line[end:]
+        for lineno, code in enumerate(lines, 1):
             for token in banned_substrings:
                 if token in code:
                     offenders.append(f"{py.relative_to(root)}:{lineno}: {token}")

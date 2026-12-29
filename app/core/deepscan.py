@@ -21,6 +21,7 @@ from .envcheck import scanner_binary_path
 from .logging_config import get_logger
 from .safe_reader import SafeReader, validate_destination
 from .sessions import FoundFile, SessionStore
+from .verified_write import fsync_stream, verify_recovered_file
 
 log = get_logger(__name__)
 
@@ -251,9 +252,11 @@ def recover_carved(source: str, found: FoundFile, dest_root: str, cancel_event=N
         found.notes = (found.notes or "") + " " + "; ".join(errors)
         return found
     dest = Path(dest_root) / found.name
+    found.recovered_path = str(dest)
     if dest.exists():
         found.status = "failed"
-        found.notes = (found.notes or "") + " Destination file already exists; not overwritten."
+        found.verified_bytes = None
+        found.notes = (found.notes or "") + f" Destination file already exists, not overwritten: {dest}."
         return found
     dest.parent.mkdir(parents=True, exist_ok=True)
     offset = int(found.inode) if found.inode is not None else 0
@@ -268,6 +271,7 @@ def recover_carved(source: str, found: FoundFile, dest_root: str, cancel_event=N
                         out.close()
                         dest.unlink(missing_ok=True)
                         found.status = "failed"
+                        found.verified_bytes = None
                         found.notes = (found.notes or "") + " Cancelled by user."
                         return found
                     chunk = reader.read_at(offset + written, min(1024 * 1024, expected - written))
@@ -276,24 +280,20 @@ def recover_carved(source: str, found: FoundFile, dest_root: str, cancel_event=N
                     out.write(chunk)
                     digest.update(chunk)
                     written += len(chunk)
+                fsync_stream(out)
     except Exception as exc:  # noqa: BLE001 — report, don't crash the batch
         log.warning("Carved recovery failed for %s: %s", found.path, exc)
         if dest.exists():
             dest.unlink(missing_ok=True)
         found.status = "failed"
+        found.verified_bytes = None
         found.notes = (found.notes or "") + f" Read failed: {exc}"
         return found
-    found.sha256 = digest.hexdigest()
-    if expected and written == expected:
-        found.status = "successfully recovered"
-    elif written:
-        found.status = "partially recoverable"
+    found.sha256 = digest.hexdigest() if written else None
+    if written and written < expected:
         found.notes = (found.notes or "") + f" Only {written} of {expected} bytes could be read."
-    else:
-        found.status = "failed"
-        if dest.exists():
-            dest.unlink(missing_ok=True)
-    return found
+    # Verify the exact file on disk; zero/missing/mismatched is failed.
+    return verify_recovered_file(found, dest, written, expected or None)
 
 
 def recover_carved_files(source: str, files: list[FoundFile], dest_root: str,

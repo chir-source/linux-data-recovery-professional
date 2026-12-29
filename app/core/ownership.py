@@ -47,3 +47,22 @@ def chown_to_invoking(path: str | Path, environ: dict | None = None) -> None:
         os.chown(path, user[0], user[1])
     except OSError:
         pass
+
+
+def chown_recovered(path: str | Path, dest_root: str | Path,
+                    environ: dict | None = None) -> None:
+    """Chown an exact recovered file and its parent folders.
+
+    Walks from ``path`` up to and including ``dest_root`` (never
+    above it, so the user's home itself is untouched), handing each
+    to the invoking user. v0.1.4 guessed candidate paths from the
+    file name instead of using the exact written path, so nested
+    recovered files could stay owned by root.
+    """
+    root = Path(dest_root).absolute()
+    current = Path(path).absolute()
+    while True:
+        chown_to_invoking(current, environ)
+        if current == root or root not in current.parents:
+            break
+        current = current.parent

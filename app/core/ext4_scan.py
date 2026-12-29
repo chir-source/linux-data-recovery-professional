@@ -46,6 +46,7 @@ from .filesystems import identify_source
 from .logging_config import get_logger
 from .safe_reader import SafeReader, validate_destination
 from .sessions import FoundFile
+from .verified_write import fsync_stream, verify_recovered_file
 
 log = get_logger(__name__)
 
@@ -660,9 +661,11 @@ def recover_ext4_deleted(source: str, found: FoundFile, dest_root: str,
             inode = jinode
             provenance = " (from the journal)"
         dest = _safe_dest_path(dest_root, found.path)
+        found.recovered_path = str(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists():
-            raise QuickScanError(f"Destination file already exists: {dest}")
+            raise QuickScanError(
+                f"Destination file already exists, not overwritten: {dest}")
         expected = inode.size
         hasher = hashlib.sha256()
         written = 0
@@ -684,30 +687,24 @@ def recover_ext4_deleted(source: str, found: FoundFile, dest_root: str,
                     written += take
                 if stopped_reason is not None or written >= expected:
                     break
-        found.sha256 = hasher.hexdigest()
-        note_suffix = ""
-        if provenance:
-            note_suffix += provenance
-        if stopped_reason is not None:
-            if written == 0:
-                dest.unlink(missing_ok=True)
-                found.status = "failed"
-                found.notes = ((found.notes or "")
-                               + f" Recovery stopped: {stopped_reason}; "
-                                 "nothing was written rather than returning "
-                                 "another file's data." + note_suffix)
-                return found
-            found.status = "partially recoverable"
+            fsync_stream(out)
+        found.sha256 = hasher.hexdigest() if written else None
+        note_suffix = provenance
+        if stopped_reason is not None and written == 0:
+            found.notes = ((found.notes or "")
+                           + f" Recovery stopped: {stopped_reason}; "
+                             "nothing was written rather than returning "
+                             "another file's data." + note_suffix)
+        elif stopped_reason is not None:
             found.notes = ((found.notes or "")
                            + f" Recovered {written} of {expected} bytes; "
                              f"stopped because {stopped_reason}." + note_suffix)
-            return found
-        if written != expected:
-            found.status = "partially recoverable"
+        elif written != expected:
             found.notes = ((found.notes or "")
-                           + f" Recovered {written} of {expected} bytes." + note_suffix)
-            return found
-        found.status = "successfully recovered"
-        if note_suffix:
+                           + f" Recovered {written} of {expected} bytes."
+                           + note_suffix)
+        elif note_suffix:
             found.notes = (found.notes or "") + note_suffix
-        return found
+        # ext4 expected==0 with written==0 is a genuinely empty file
+        # and verifies as such; any other zero/mismatch fails loudly.
+        return verify_recovered_file(found, dest, written, expected)

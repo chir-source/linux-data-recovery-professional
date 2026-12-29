@@ -27,7 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pathlib import Path
+
 from ..core.devices import enumerate_devices, human_size
+from ..core.filters import SizeFilter, partition_by_size
 from ..core.filesystems import blkid_type, identify_source
 from ..core.logging_config import get_logger
 from ..core.quickscan import QuickScanError, quick_scan_deleted, recover_files
@@ -35,28 +38,32 @@ from ..core.report import write_recovery_report
 from ..core.safe_reader import source_warnings, validate_destination
 from ..core.sessions import FoundFile, SessionStore
 from .file_dialogs import choose_open_file, choose_recovery_destination
+from .recovery_completion import completion_counts, show_recovery_completion
 from .recovery_worker import RecoverWorker
+from .size_filter_widget import SizeFilterWidget
 
 log = get_logger(__name__)
 
 
 class ScanWorker(QThread):
-    batch = Signal(list)
+    batch = Signal(list, list)  # kept, skipped-by-size
     finished_ok = Signal()
     failed = Signal(str)
 
-    def __init__(self, source: str):
+    def __init__(self, source: str, size_filter: SizeFilter | None = None):
         super().__init__()
         self.source = source
+        self.size_filter = size_filter
         self.cancel = threading.Event()
 
     def run(self) -> None:
         try:
             found = quick_scan_deleted(self.source)
+            kept, skipped = partition_by_size(found, self.size_filter)
             if not self.cancel.is_set():
-                self.batch.emit(found)
+                self.batch.emit(kept, skipped)
             self.finished_ok.emit()
-        except QuickScanError as exc:
+        except (QuickScanError, ValueError) as exc:
             self.failed.emit(str(exc))
 
 
@@ -69,6 +76,7 @@ class QuickScanPage(QWidget):
         self.found: list[FoundFile] = []
         self.worker: ScanWorker | None = None
         self.recover_worker: RecoverWorker | None = None
+        self.skipped_count = 0
 
         layout = QVBoxLayout(self)
         heading = QLabel("Quick Scan")
@@ -117,6 +125,9 @@ class QuickScanPage(QWidget):
         actions.addWidget(self.cancel_button)
         actions.addStretch()
         layout.addLayout(actions)
+
+        self.size_filter_widget = SizeFilterWidget()
+        layout.addWidget(self.size_filter_widget)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)  # indeterminate while scanning
@@ -212,6 +223,9 @@ class QuickScanPage(QWidget):
     def _start_scan(self) -> None:
         if not self.source:
             return
+        size_filter = self.size_filter_widget.valid_or_warn(self)
+        if size_filter is None:
+            return
         warnings = source_warnings(self.source)
         if warnings:
             answer = QMessageBox.warning(
@@ -234,7 +248,8 @@ class QuickScanPage(QWidget):
         self.recover_button.setEnabled(False)
         self.progress.show()
         self.status_label.setText("Scanning for deleted files…")
-        self.worker = ScanWorker(self.source)
+        self.skipped_count = 0
+        self.worker = ScanWorker(self.source, size_filter)
         self.worker.batch.connect(self._on_batch)
         self.worker.finished_ok.connect(self._on_scan_finished)
         self.worker.failed.connect(self._on_scan_failed)
@@ -249,10 +264,14 @@ class QuickScanPage(QWidget):
             self.worker.cancel.set()
             self.status_label.setText("Cancelling…")
 
-    def _on_batch(self, found: list[FoundFile]) -> None:
+    def _on_batch(self, found: list[FoundFile],
+                  skipped: list[FoundFile]) -> None:
         self.found = found
+        self.skipped_count = len(skipped)
         if self.session_id is not None:
-            self.store.add_found_files(self.session_id, found)
+            # Store everything found; the size filter only ignores
+            # files for display/recovery, it does not erase the scan.
+            self.store.add_found_files(self.session_id, found + skipped)
         self._fill_table()
 
     def _on_scan_finished(self) -> None:
@@ -260,7 +279,8 @@ class QuickScanPage(QWidget):
         self.cancel_button.setEnabled(False)
         self.scan_button.setEnabled(True)
         self.status_label.setText(
-            f"Scan complete: {len(self.found)} deleted file(s) found."
+            f"Scan complete: {len(self.found)} deleted file(s) shown, "
+            f"{self.skipped_count} ignored by the size filter."
             + (" Select the files to recover." if self.found else "")
         )
         self.recover_button.setEnabled(bool(self.found))
@@ -315,9 +335,13 @@ class QuickScanPage(QWidget):
         selected = self._selected_files()
         if not selected or not self.source:
             return
+        size_filter = self.size_filter_widget.valid_or_warn(self)
+        if size_filter is None:
+            return
         dest = choose_recovery_destination(self, self.source)
         if not dest:
             return
+        dest = str(Path(dest).expanduser().absolute())
         errors = validate_destination(self.source, dest)
         if errors:
             QMessageBox.critical(self, "Unsafe destination", "\n".join(errors))
@@ -328,7 +352,8 @@ class QuickScanPage(QWidget):
         self.progress.setValue(0)
         self.progress.show()
         self.cancel_button.setEnabled(True)
-        self.recover_worker = RecoverWorker(self.source, selected, dest)
+        self.recover_worker = RecoverWorker(
+            self.source, selected, dest, size_filter=size_filter)
         self.recover_worker.progress.connect(self._on_recover_progress)
         self.recover_worker.done.connect(lambda r: self._on_recovered(r, dest))
         self.recover_worker.failed.connect(self._on_scan_failed)
@@ -343,20 +368,30 @@ class QuickScanPage(QWidget):
         self.progress.setRange(0, 0)
         self.cancel_button.setEnabled(False)
         self.recover_button.setEnabled(True)
+        report_paths = None
+        report_error = None
         if self.session_id is not None:
             for f in results:
                 self.store.update_found_file_status(
-                    self.session_id, f.path, f.status, f.sha256
+                    self.session_id, f.path, f.status, f.sha256,
+                    f.recovered_path, f.verified_bytes
                 )
             session = self.store.get_session(self.session_id)
             if session is not None:
-                write_recovery_report(session, results, dest)
-        ok = sum(1 for f in results if f.status == "successfully recovered")
-        partial = sum(1 for f in results if f.status == "partially recoverable")
-        failed = sum(1 for f in results if f.status == "failed")
+                try:
+                    report_paths = write_recovery_report(session, results, dest)
+                except OSError as exc:
+                    report_error = str(exc)
+        counts = completion_counts(results)
         self.status_label.setText(
-            f"Recovery finished: {ok} recovered, {partial} partial, {failed} failed. "
-            f"A report was written to {dest}."
+            f"Recovery finished: {counts['recovered']} recovered and "
+            f"verified, {counts['partial']} partial, {counts['failed']} "
+            f"failed, {counts['skipped']} skipped by size filter. "
+            f"Destination folder (exact): {dest}"
+            + (f" Report error: {report_error}" if report_error else "")
         )
-        self.found = results
+        by_path = {f.path: f for f in results}
+        self.found = [by_path.get(f.path, f) for f in self.found]
         self._fill_table()
+        show_recovery_completion(self, results, dest, report_paths,
+                                 report_error=report_error)

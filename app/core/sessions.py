@@ -109,6 +109,12 @@ class FoundFile:
     # scanner reported one (fls -l does; the own FAT/exFAT/ext4
     # readers and the carver do not — yet). Used by date filters.
     mtime: int | None = None
+    # Exact destination path written during recovery and the byte
+    # count verified on disk after close+fsync (v0.1.5). A file is
+    # only 'successfully recovered' when verified_bytes matches the
+    # expected size at recovered_path; see app.core.verified_write.
+    recovered_path: str | None = None
+    verified_bytes: int | None = None
     id: int | None = None
     session_id: int | None = None
 
@@ -129,6 +135,12 @@ class SessionStore:
             "PRAGMA table_info(found_files)").fetchall()]
         if "mtime" not in cols:
             self._conn.execute("ALTER TABLE found_files ADD COLUMN mtime INTEGER")
+        if "recovered_path" not in cols:
+            self._conn.execute(
+                "ALTER TABLE found_files ADD COLUMN recovered_path TEXT")
+        if "verified_bytes" not in cols:
+            self._conn.execute(
+                "ALTER TABLE found_files ADD COLUMN verified_bytes INTEGER")
         self._conn.commit()
 
     @_locked
@@ -191,12 +203,14 @@ class SessionStore:
         before = self._conn.total_changes
         self._conn.executemany(
             "INSERT OR IGNORE INTO found_files"
-            " (session_id, path, name, inode, size, is_dir, deleted, status, sha256, mtime)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " (session_id, path, name, inode, size, is_dir, deleted, status,"
+            " sha256, mtime, recovered_path, verified_bytes)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(session_id, f.path, f.name,
               str(f.inode) if f.inode is not None else None, f.size,
               1 if f.is_dir else 0, 1 if f.deleted else 0, f.status,
-              f.sha256, f.mtime) for f in files],
+              f.sha256, f.mtime, f.recovered_path, f.verified_bytes)
+             for f in files],
         )
         added = self._conn.total_changes - before
         # Incremental count: a COUNT(*) over a 100k-row session on
@@ -213,7 +227,8 @@ class SessionStore:
     def list_found_files(self, session_id: int) -> list[FoundFile]:
         rows = self._conn.execute(
             "SELECT id, session_id, path, name, inode, size, is_dir, deleted,"
-            " status, sha256, mtime FROM found_files WHERE session_id = ? ORDER BY path",
+            " status, sha256, mtime, recovered_path, verified_bytes"
+            " FROM found_files WHERE session_id = ? ORDER BY path",
             (session_id,),
         ).fetchall()
         return [
@@ -222,19 +237,24 @@ class SessionStore:
                 inode=str(row[4]) if row[4] is not None else None,
                 size=row[5], is_dir=bool(row[6]),
                 deleted=bool(row[7]), status=row[8], sha256=row[9],
-                mtime=row[10],
+                mtime=row[10], recovered_path=row[11],
+                verified_bytes=row[12],
             )
             for row in rows
         ]
 
     @_locked
     def update_found_file_status(
-        self, session_id: int, path: str, status: str, sha256: str | None = None
+        self, session_id: int, path: str, status: str,
+        sha256: str | None = None, recovered_path: str | None = None,
+        verified_bytes: int | None = None,
     ) -> None:
         self._conn.execute(
-            "UPDATE found_files SET status = ?, sha256 = ?"
+            "UPDATE found_files SET status = ?, sha256 = ?,"
+            " recovered_path = ?, verified_bytes = ?"
             " WHERE session_id = ? AND path = ?",
-            (status, sha256, session_id, path),
+            (status, sha256, recovered_path, verified_bytes,
+             session_id, path),
         )
         self._conn.commit()
 

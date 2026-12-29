@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 from .safe_reader import SafeReader, validate_destination
 from .sessions import FoundFile
+from .verified_write import fsync_stream, verify_recovered_file
 
 EOC_MIN = 0x0FFFFFF8  # end-of-chain marker (FAT32); FAT12/16 use smaller values
 
@@ -253,9 +254,11 @@ def recover_fat_deleted(source: str, found: FoundFile, dest_root: str) -> FoundF
     if errors:
         raise QuickScanError("; ".join(errors))
     dest = _safe_dest_path(dest_root, found.path)
+    found.recovered_path = str(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        raise QuickScanError(f"Destination file already exists: {dest}")
+        raise QuickScanError(
+            f"Destination file already exists, not overwritten: {dest}")
 
     try:
         vol = FatVolume(source)
@@ -277,10 +280,12 @@ def recover_fat_deleted(source: str, found: FoundFile, dest_root: str) -> FoundF
         first_cluster, dir_size = located
         expected = found.size if found.size is not None else dir_size
         if expected == 0:
-            dest.touch()
-            found.status = "successfully recovered"
+            # Genuinely empty original: still write, fsync and verify
+            # the exact zero-byte file on disk before calling it done.
+            with open(dest, "wb") as out:
+                fsync_stream(out)
             found.sha256 = hashlib.sha256(b"").hexdigest()
-            return found
+            return verify_recovered_file(found, dest, 0, 0)
         if first_cluster < 2:
             found.status = "failed"
             found.notes = (found.notes or "") + " File has no data clusters."
@@ -309,19 +314,16 @@ def recover_fat_deleted(source: str, found: FoundFile, dest_root: str) -> FoundF
                 if cluster >= vol.info.cluster_count + 2:
                     stopped_reason = "ran out of clusters"
                     break
+            fsync_stream(out)
         found.sha256 = hasher.hexdigest() if written else None
         if written == 0:
-            dest.unlink(missing_ok=True)
-            found.status = "failed"
             found.notes = (
                 (found.notes or "")
                 + f" First cluster was reused ({stopped_reason}); nothing "
                 "of this file could be recovered without returning "
                 "another file's data."
             )
-            return found
-        if written < expected:
-            found.status = "partially recoverable"
+        elif written < expected:
             found.notes = (
                 (found.notes or "")
                 + f" Recovered {written} of {expected} bytes from "
@@ -329,13 +331,12 @@ def recover_fat_deleted(source: str, found: FoundFile, dest_root: str) -> FoundF
                 f"{stopped_reason}. The file may have been fragmented."
             )
         else:
-            found.status = "successfully recovered"
             found.notes = (
                 (found.notes or "")
                 + " Recovered from still-free clusters; the file is "
                 "assumed contiguous (deleting a file zeroes its FAT "
                 "chain, so fragmentation cannot be ruled out)."
             )
-        return found
+        return verify_recovered_file(found, dest, written, expected)
     finally:
         vol.close()

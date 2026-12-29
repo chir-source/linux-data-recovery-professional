@@ -1,3 +1,17 @@
+linux-data-recovery-professional (0.1.5) stable; urgency=high
+
+  * Recovery is now verified on disk before it is called success:
+    exact destination path and verified byte count for every file,
+    fsync + stat after close, missing/mismatched/zero-byte results
+    fail loudly, exact file and parent folders handed to the
+    invoking user, completion dialog and reports show exact paths
+    with an Open folder button.
+  * New ignore-by-size filter (presets and custom KB/MB range,
+    remembered between runs): outside-range files are counted as
+    skipped in scan results and never written during recovery.
+
+ -- Sathi Patra <sathi@localhost>  Tue, 29 Dec 2026 00:00:00 +0530
+
 linux-data-recovery-professional (0.1.4) stable; urgency=high
 
   * Fix app freezing when choosing a recovery destination under

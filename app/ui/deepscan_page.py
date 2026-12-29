@@ -35,7 +35,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pathlib import Path
+
 from ..core.deepscan import DeepScanClient, FORMAT_EXTENSIONS, recover_carved_files
+from ..core.filters import partition_by_size
 from ..core.devices import enumerate_devices, human_size
 from ..core.filesystems import blkid_type, identify_source
 from ..core.logging_config import get_logger
@@ -45,7 +48,9 @@ from ..core.safe_reader import source_warnings, validate_destination
 from ..core.sessions import FoundFile, SessionStore
 from .file_dialogs import choose_open_file, choose_recovery_destination
 from .found_file_model import FoundFileTableModel
+from .recovery_completion import completion_counts, show_recovery_completion
 from .recovery_worker import RecoverWorker
+from .size_filter_widget import SizeFilterWidget
 
 log = get_logger(__name__)
 
@@ -95,6 +100,7 @@ class DeepScanPage(QWidget):
         self.recover_worker: RecoverWorker | None = None
         self.checkpoint = 0
         self.total = 0
+        self.skipped_count = 0
         self._scanning = False
         self._scan_started_at = 0.0
         self._last_progress: tuple[int, int, int, int] | None = None
@@ -166,6 +172,9 @@ class DeepScanPage(QWidget):
             formats_layout.addLayout(col)
         formats_layout.addStretch()
         layout.addWidget(formats_box)
+
+        self.size_filter_widget = SizeFilterWidget()
+        layout.addWidget(self.size_filter_widget)
 
         actions = QHBoxLayout()
         self.scan_button = QPushButton("Start Deep Scan")
@@ -290,6 +299,8 @@ class DeepScanPage(QWidget):
     def _start_scan(self) -> None:
         if not self.source:
             return
+        if self.size_filter_widget.valid_or_warn(self) is None:
+            return
         warnings = source_warnings(self.source)
         if warnings:
             answer = QMessageBox.warning(
@@ -309,6 +320,7 @@ class DeepScanPage(QWidget):
         )
         self.session_id = session.id
         self.found = []
+        self.skipped_count = 0
         self._found_paths = set()
         self.checkpoint = 0
         self.model.clear()
@@ -438,8 +450,19 @@ class DeepScanPage(QWidget):
             return
         for f in new:
             self._found_paths.add(f.path)
-        self.found.extend(new)
-        self.model.append_files(new)
+        # Ignore-by-size on scan results: outside-range carved files
+        # are counted as skipped and not shown/selectable. The raw
+        # scan still reads the whole source (a carved size is only
+        # known once found) and the session store keeps every find.
+        try:
+            kept, skipped = partition_by_size(
+                new, self.size_filter_widget.size_filter())
+        except ValueError:
+            kept, skipped = new, []
+        self.skipped_count += len(skipped)
+        if kept:
+            self.found.extend(kept)
+            self.model.append_files(kept)
 
     def _on_file(self, found: FoundFile) -> None:
         self._on_files_batch([found])
@@ -473,7 +496,8 @@ class DeepScanPage(QWidget):
         self.scan_button.setEnabled(True)
         self.progress.setValue(10000)
         self.status_label.setText(
-            f"Deep scan complete: {len(self.found)} file(s) found in "
+            f"Deep scan complete: {len(self.found)} file(s) shown, "
+            f"{self.skipped_count} ignored by the size filter, in "
             f"{human_size(bytes_scanned)} scanned. Select the files to recover."
         )
         self.recover_button.setEnabled(bool(self.found))
@@ -505,9 +529,13 @@ class DeepScanPage(QWidget):
         selected = self._selected_files()
         if not selected or not self.source:
             return
+        size_filter = self.size_filter_widget.valid_or_warn(self)
+        if size_filter is None:
+            return
         dest = choose_recovery_destination(self, self.source)
         if not dest:
             return
+        dest = str(Path(dest).expanduser().absolute())
         errors = validate_destination(self.source, dest)
         if errors:
             QMessageBox.critical(self, "Unsafe destination", "\n".join(errors))
@@ -522,7 +550,8 @@ class DeepScanPage(QWidget):
         self.status_label.setText(
             f"Recovering {len(selected)} file(s) to {dest}…")
         self.recover_worker = RecoverWorker(
-            self.source, selected, dest, recover_fn=recover_carved_files)
+            self.source, selected, dest, recover_fn=recover_carved_files,
+            size_filter=size_filter)
         self.recover_worker.progress.connect(self._on_recover_progress)
         self.recover_worker.done.connect(
             lambda r: self._on_recovered(r, dest))
@@ -546,28 +575,35 @@ class DeepScanPage(QWidget):
 
     def _on_recovered(self, results: list[FoundFile], dest: str) -> None:
         cancelled = bool(self.recover_worker and self.recover_worker.cancelled)
+        report_paths = None
+        report_error = None
         if self.session_id is not None:
             for f in results:
                 self.store.update_found_file_status(
-                    self.session_id, f.path, f.status, f.sha256
+                    self.session_id, f.path, f.status, f.sha256,
+                    f.recovered_path, f.verified_bytes
                 )
             session = self.store.get_session(self.session_id)
             if session is not None:
-                from ..core.ownership import chown_to_invoking
-                write_recovery_report(session, results, dest)
-                chown_to_invoking(f"{dest}/recovery-report.txt")
-                chown_to_invoking(f"{dest}/recovery-report.json")
-        ok = sum(1 for f in results if f.status == "successfully recovered")
-        partial = sum(1 for f in results if f.status == "partially recoverable")
-        failed = sum(1 for f in results if f.status == "failed")
+                try:
+                    report_paths = write_recovery_report(session, results, dest)
+                except OSError as exc:
+                    report_error = str(exc)
+        counts = completion_counts(results)
         self._finish_recovery_ui()
         self.status_label.setText(
             ("Recovery cancelled. " if cancelled else "Recovery finished: ")
-            + f"{ok} recovered, {partial} partial, {failed} failed. "
-            f"A report was written to {dest}."
+            + f"{counts['recovered']} recovered and verified, "
+            f"{counts['partial']} partial, {counts['failed']} failed, "
+            f"{counts['skipped']} skipped by size filter. "
+            f"Destination folder (exact): {dest}"
+            + (f" Report error: {report_error}" if report_error else "")
         )
         # Merge statuses back without dropping unrecovered results.
         by_path = {f.path: f for f in results}
         self.found = [by_path.get(f.path, f) for f in self.found]
         self._fill_table()
         self.recover_button.setEnabled(bool(self.found))
+        show_recovery_completion(self, results, dest, report_paths,
+                                 cancelled=cancelled,
+                                 report_error=report_error)

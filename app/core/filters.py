@@ -26,8 +26,107 @@ TYPE_GROUPS: dict[str, set[str]] = {
 
 ALL_STATUSES = [
     "metadata found", "signature found", "partially recoverable",
-    "successfully recovered", "failed",
+    "successfully recovered", "failed", "skipped (size filter)",
 ]
+
+# --- ignore-by-size filter (v0.1.5) -------------------------------------
+# "Ignore certain size files on recovery": keep only files whose size
+# is inside [min_bytes, max_bytes] (either bound optional). Applied
+# to scan results as they arrive (Deep/Quick display + counts), to
+# Recovery Results browsing, and again to the recovery selection in
+# the worker, so a file outside the range is never written. A raw
+# Deep Scan still has to read every byte of the source — a carved
+# file's size is only known once found — so the filter ignores
+# results, it cannot make the underlying scan skip disk regions.
+KB = 1024
+MB = 1024 * 1024
+
+# (label, min_bytes, max_bytes) presets offered in the UI.
+SIZE_PRESETS: list[tuple[str, int | None, int | None]] = [
+    ("No size limit", None, None),
+    ("Ignore files under 10 KB", 10 * KB, None),
+    ("Ignore files under 100 KB", 100 * KB, None),
+    ("Ignore files under 1 MB", 1 * MB, None),
+    ("Ignore files under 10 MB", 10 * MB, None),
+    ("Ignore files over 10 MB", None, 10 * MB),
+    ("Ignore files over 100 MB", None, 100 * MB),
+    ("Ignore files over 1 GB", None, 1024 * MB),
+    ("Only files from 100 KB to 10 MB", 100 * KB, 10 * MB),
+    ("Custom…", None, None),
+]
+
+
+@dataclass
+class SizeFilter:
+    """Keep files with min_bytes <= size <= max_bytes (bounds optional)."""
+
+    min_bytes: int | None = None
+    max_bytes: int | None = None
+
+    def validate(self) -> str | None:
+        """Error text when the range is impossible, else None."""
+        if self.min_bytes is not None and self.min_bytes < 0:
+            return "Minimum size cannot be negative."
+        if self.max_bytes is not None and self.max_bytes < 0:
+            return "Maximum size cannot be negative."
+        if (self.min_bytes is not None and self.max_bytes is not None
+                and self.min_bytes > self.max_bytes):
+            return ("Minimum size is larger than maximum size — "
+                    "no file could ever match. Fix the range.")
+        return None
+
+    @property
+    def active(self) -> bool:
+        return self.min_bytes is not None or self.max_bytes is not None
+
+    def describe(self) -> str:
+        if not self.active:
+            return "no size limit"
+        lo = f"{self.min_bytes} bytes" if self.min_bytes is not None else "any"
+        hi = f"{self.max_bytes} bytes" if self.max_bytes is not None else "any"
+        return f"keep {lo} to {hi}"
+
+    def skip_reason(self, size: int | None) -> str | None:
+        """None to keep the file, else why it is ignored."""
+        if not self.active:
+            return None
+        if size is None:
+            return "size unknown, so it cannot be checked against the size filter"
+        if self.min_bytes is not None and size < self.min_bytes:
+            return f"{size} bytes is under the {self.min_bytes}-byte minimum"
+        if self.max_bytes is not None and size > self.max_bytes:
+            return f"{size} bytes is over the {self.max_bytes}-byte maximum"
+        return None
+
+
+def partition_by_size(
+    files: list[FoundFile], size_filter: SizeFilter | None
+) -> tuple[list[FoundFile], list[FoundFile]]:
+    """Split into (kept, skipped); skipped get an honest status/note.
+
+    Directories are always kept (they are recreated as folders, not
+    recovered as files). Skipped files are marked
+    'skipped (size filter)' so counts, reports and the UI can show
+    exactly how many were ignored and why.
+    """
+    if size_filter is None or not size_filter.active:
+        return list(files), []
+    error = size_filter.validate()
+    if error:
+        raise ValueError(error)
+    kept: list[FoundFile] = []
+    skipped: list[FoundFile] = []
+    for f in files:
+        reason = None if f.is_dir else size_filter.skip_reason(f.size)
+        if reason is None:
+            kept.append(f)
+        else:
+            f.status = "skipped (size filter)"
+            f.notes = ((f.notes or "")
+                       + f" Ignored by size filter: {reason}.").strip()
+            skipped.append(f)
+    return kept, skipped
+
 
 
 def file_extension(found: FoundFile) -> str:

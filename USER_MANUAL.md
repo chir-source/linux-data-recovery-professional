@@ -1,6 +1,6 @@
 # Linux Data Recovery Professional — User Manual
 
-Version 0.1.4 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
+Version 0.1.5 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
 Debian-based systems).
 
 ## What this program does
@@ -47,7 +47,7 @@ been tested.
 Install the `.deb` package:
 
 ```
-sudo apt install ./linux-data-recovery-professional_0.1.4_amd64.deb
+sudo apt install ./linux-data-recovery-professional_0.1.5_amd64.deb
 ```
 
 `apt` installs the external tools the program uses (The Sleuth Kit,
@@ -106,10 +106,19 @@ lists deleted files it can still see in the filesystem's own records.
 - Select files, choose a destination on a **different** device, and
   click **Recover selected**. A report is written next to the
   recovered files.
-- Statuses mean what they say: *successfully recovered* (byte count
-  and hash verified), *partially recoverable* (some bytes came back),
-  *failed* (nothing usable — the data was overwritten or the metadata
-  is gone).
+- Statuses mean what they say: *successfully recovered* (the file was
+  closed, fsynced and then verified on disk at its exact destination
+  path — it exists and its size matches), *partially recoverable*
+  (verified bytes on disk, fewer than expected), *failed* (nothing
+  usable, or verification failed — the dialog and report name the
+  exact path checked), *skipped (size filter)* (ignored by size, not
+  written).
+- When recovery finishes, a dialog shows the exact destination
+  folder, each recovered file's exact path and verified byte count,
+  and an **Open folder** button. The same details are in
+  `recovery-report.txt` / `recovery-report.json` in that folder. If
+  anything failed verification, the dialog is an error, not a
+  success message.
 
 ### Deep Scan
 
@@ -125,6 +134,22 @@ Confidence: *high* means the file's size was determined from its own
 structure; *low* means the size is an estimate (capped at the next
 file or at 64 MiB) and the recovered file may contain trailing data.
 Always open and check a low-confidence file.
+
+### Ignoring files by size
+
+Quick Scan, Deep Scan and Recovery Results share an **Ignore by
+size** filter: presets (ignore under 10 KB / 100 KB / 1 MB / 10 MB,
+ignore over 10 MB / 100 MB / 1 GB, or keep only 100 KB–10 MB) or a
+custom minimum/maximum in KB/MB (1 KB = 1024 bytes). The choice is
+remembered between runs. Files outside the range are counted as
+skipped in the scan results and are never written during recovery —
+the filter is enforced again when files are written, and the
+completion dialog/report show how many were skipped. Note: a Deep
+Scan still has to read the whole source, because a carved file's
+size is only known once it is found; the filter ignores results, it
+does not make the scan skip parts of the disk. Files whose size is
+unknown are skipped while a size filter is active, and the count
+says so.
 
 ### Partition Recovery
 
@@ -193,7 +218,7 @@ Version and a summary of what the program can do.
   cluster chain, so if the file was fragmented the program can only
   recover its first contiguous run and says so.
 - **Encrypted volumes** (LUKS, BitLocker) and **RAID** are out of
-  scope for v0.1.4.
+  scope for v0.1.5.
 - **Btrfs and XFS** are not supported yet.
 - **htree (indexed) ext4 directories** are not parsed; files in
   very large directories may be found only by inode scan or deep scan.
@@ -218,6 +243,12 @@ Version and a summary of what the program can do.
   status. *Partially recoverable* and low-confidence carved files are
   honest about being incomplete — try imaging the drive and scanning
   the image, or try a different scan type.
+- **Recovery says failed / verification failed:** the dialog and
+  `recovery-report.txt` name the exact destination path that was
+  checked and why it failed (missing, wrong size, or zero bytes).
+  Nothing at that path should be relied on. Check the destination
+  device has space and is writable, then recover again to a
+  different folder.
 - **The program is slow on a large disk:** that is normal for deep
   scans (tens of MB/s). Quick Scan on an intact filesystem is fast.
   The program uses bounded memory (about 20 MiB for imaging, a few

@@ -1,4 +1,4 @@
 """Linux Data Recovery Professional — Python UI + orchestration layer."""
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 __app_name__ = "Linux Data Recovery Professional"

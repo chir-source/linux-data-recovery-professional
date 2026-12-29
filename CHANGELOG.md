@@ -3,6 +3,40 @@
 All notable changes to Linux Data Recovery Professional are documented here.
 The format follows Keep a Changelog; versioning is semantic (MAJOR.MINOR.PATCH).
 
+## [0.1.5] — 2026-12-29
+
+### Fixed
+- Recovery could report success with no file in the destination
+  folder (seen on a real Mint PC: nothing in `~/RecoveredFiles` or
+  `/root`). Success came from the intended byte count with no
+  post-write check, ownership was applied to guessed candidate
+  paths, and the completion message and report showed counts
+  without exact paths. Now every recovery path (carved Deep Scan,
+  Quick Scan/icat, FAT, exFAT, ext4, Recovery Results) records the
+  exact destination path, fsyncs, then verifies on disk that the
+  file exists, is a regular file, and its size matches the written
+  and expected bytes. Missing, mismatched, or zero-byte results
+  (unless the original was genuinely empty) are a loud failure,
+  never a success; the worker re-verifies every result as a final
+  gate. The exact recovered file and its parent folders up to the
+  destination are handed to the invoking user. The completion
+  dialog and `recovery-report.txt`/`.json` show the exact
+  destination folder, each file's exact path and verified bytes,
+  and an Open folder button; verification failures are shown as an
+  error, not success. Recovery Results now also writes a report
+  and uses carved recovery for Deep Scan sessions.
+
+### Added
+- Ignore-by-size filter on Quick Scan, Deep Scan and Recovery
+  Results: presets (ignore under 10 KB / 100 KB / 1 MB / 10 MB,
+  ignore over 10 MB / 100 MB / 1 GB, 100 KB–10 MB) or a custom
+  minimum/maximum in KB/MB, remembered between runs. Outside-range
+  files are counted as skipped in scan results and are never
+  written during recovery (enforced again at write time). A raw
+  Deep Scan still reads the whole source — a carved file's size is
+  only known once found — so the filter ignores results; it cannot
+  skip disk regions.
+
 ## [0.1.4] — 2026-12-28
 
 ### Fixed

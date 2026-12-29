@@ -160,6 +160,6 @@ def test_quick_scan_page_finds_deleted_file(qapp, tmp_path):
             time.sleep(0.05)
         QApplication.processEvents()
         assert [f.path for f in page.found] == ["/docs/report.txt"]
-        assert "1 deleted file(s) found" in page.status_label.text()
+        assert "1 deleted file(s) shown, 0 ignored by the size filter" in page.status_label.text()
     finally:
         page.close()
