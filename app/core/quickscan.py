@@ -310,6 +310,15 @@ def recover_file(
     """
     if found.is_dir or found.inode is None:
         return found
+    if found.recovery_meta:
+        # v0.1.6 formatted NTFS: rebuild from the fragment map.
+        # Must win over the current-filesystem dispatch below — the
+        # partition is ext4 now, and the ext4 reader knows nothing
+        # about the old NTFS records.
+        from .ntfs_formatted import recover_formatted_ntfs
+
+        return recover_formatted_ntfs(
+            source, found, dest_root, cancel_event=cancel_event)
     if found.deleted:
         try:
             fs_kind = identify_source(source).kind

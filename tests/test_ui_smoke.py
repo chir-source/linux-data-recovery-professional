@@ -1,4 +1,4 @@
-"""Phase 1 smoke test: the main window opens with all 10 sections.
+"""Phase 1 smoke test: the main window opens with all 11 sections.
 
 Runs headless (QT_QPA_PLATFORM=offscreen is set by conftest.py).
 No recovery functionality is asserted here — there is none yet.
@@ -12,10 +12,10 @@ from app.ui.main_window import NAV_ITEMS, MainWindow
 def test_main_window_has_all_nav_sections(qapp):
     window = MainWindow()
     try:
-        assert window.nav.count() == 10
+        assert window.nav.count() == 11
         labels = [window.nav.item(i).text() for i in range(window.nav.count())]
         assert labels == [label for _, label in NAV_ITEMS]
-        assert window.stack.count() == 10
+        assert window.stack.count() == 11
     finally:
         window.close()
 
@@ -57,7 +57,7 @@ def test_partition_page_is_real(qapp):
 
     window = MainWindow()
     try:
-        window.nav.setCurrentRow(4)  # Partition Recovery
+        window.nav.setCurrentRow(5)  # Partition Recovery
         assert isinstance(window.stack.currentWidget(), PartitionPage)
     finally:
         window.close()
@@ -70,7 +70,7 @@ def test_results_page_is_real(qapp):
 
     window = MainWindow()
     try:
-        window.nav.setCurrentRow(6)  # Recovery Results
+        window.nav.setCurrentRow(7)  # Recovery Results
         assert isinstance(window.stack.currentWidget(), ResultsPage)
     finally:
         window.close()

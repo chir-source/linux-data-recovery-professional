@@ -1,6 +1,6 @@
 # Linux Data Recovery Professional — User Manual
 
-Version 0.1.5 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
+Version 0.1.6 — for Linux Mint 22+ (also works on Ubuntu 24.04 and other
 Debian-based systems).
 
 ## What this program does
@@ -119,6 +119,22 @@ lists deleted files it can still see in the filesystem's own records.
   `recovery-report.txt` / `recovery-report.json` in that folder. If
   anything failed verification, the dialog is an error, not a
   success message.
+
+### Formatted Partition
+
+For a partition that **was NTFS (Windows) and was formatted** to
+another filesystem, e.g. ext4. Quick Scan reads the new empty
+filesystem, so it cannot find pre-format files; Deep Scan carves
+contiguous data only, so fragmented photos/videos come back
+corrupted or as thumbnails. This scan searches the raw partition
+read-only for surviving old NTFS records and rebuilds each file
+from its fragment map, so a fragmented file can return at original
+quality — if its data was not overwritten after formatting. Each
+file shows a confidence label (High/Medium/Low). **Write nothing
+onto the formatted partition** (every write can overwrite the old
+records), and recover only to a **different drive**; the program
+refuses the source device. NTFS-compressed/encrypted files are
+listed but cannot be rebuilt by this version.
 
 ### Deep Scan
 

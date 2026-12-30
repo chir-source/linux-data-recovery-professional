@@ -35,6 +35,7 @@ from ..core.envcheck import EnvReport, run_env_check
 from ..core.logging_config import LOG_FILE, get_logger
 from ..core.sessions import SessionStore
 from .deepscan_page import DeepScanPage
+from .formatted_page import FormattedPage
 from .devices_page import DevicesPage
 from .imaging_page import ImagingPage
 from .pages import PLACEHOLDERS, placeholder_page
@@ -48,6 +49,7 @@ NAV_ITEMS: list[tuple[str, str]] = [
     ("devices", "Storage Devices"),
     ("quick", "Quick Scan"),
     ("deep", "Deep Scan"),
+    ("formatted", "Formatted Partition"),
     ("partition", "Partition Recovery"),
     ("imaging", "Disk Imaging"),
     ("results", "Recovery Results"),
@@ -91,6 +93,8 @@ class MainWindow(QMainWindow):
                 page = QuickScanPage()
             elif key == "deep":
                 page = DeepScanPage()
+            elif key == "formatted":
+                page = FormattedPage()
             elif key == "partition":
                 page = PartitionPage()
             elif key == "imaging":
@@ -276,7 +280,7 @@ class MainWindow(QMainWindow):
             return
         results_page = self._pages["results"]
         results_page.select_session(session_id)
-        self.nav.setCurrentRow(6)  # Recovery Results
+        self.nav.setCurrentRow(7)  # Recovery Results
 
     def _history_delete_selected(self) -> None:
         from PySide6.QtWidgets import QMessageBox
@@ -348,7 +352,8 @@ class MainWindow(QMainWindow):
             "Bundled PySide6/Qt libraries are used under the "
             "LGPL-3.0 licence and can be replaced with your own build.\n\n"
             "Quick scan (FAT/exFAT/NTFS/ext4), deep scan and file "
-            "carving, partition recovery, disk imaging (built-in and "
+            "carving, formatted-partition scan (old NTFS records "
+            "under a new filesystem), partition recovery, disk imaging (built-in and "
             "ddrescue), SMART details, filesystem metadata, hex viewer, "
             "duplicate detection, preview and filters, session history.\n\n"
             "Sources are opened read-only. Recovered files are never "

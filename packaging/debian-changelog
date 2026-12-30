@@ -1,3 +1,13 @@
+linux-data-recovery-professional (0.1.6) stable; urgency=medium
+
+  * New Formatted Partition scan: old NTFS MFT records surviving
+    under a new filesystem (e.g. ext4) are found read-only and
+    fragmented files rebuilt from their fragment maps, with a
+    confidence label per file and verified recovery to a
+    different drive.
+
+ -- Sathi Patra <maintainer@localhost>  Wed, 30 Dec 2026 22:51:00 +0530
+
 linux-data-recovery-professional (0.1.5) stable; urgency=high
 
   * Recovery is now verified on disk before it is called success:

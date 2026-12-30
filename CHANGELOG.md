@@ -3,6 +3,29 @@
 All notable changes to Linux Data Recovery Professional are documented here.
 The format follows Keep a Changelog; versioning is semantic (MAJOR.MINOR.PATCH).
 
+## [0.1.6] — 2026-12-30
+
+### Added
+- **Formatted Partition scan** for a partition that was NTFS
+  (Windows) and was formatted to another filesystem (e.g. ext4).
+  Quick Scan reads the new empty filesystem and Deep Scan carves
+  contiguous data only, so fragmented files came back corrupted.
+  The new scan searches the raw partition read-only for surviving
+  old NTFS MFT `FILE` records (strict update-sequence fixup and
+  attribute validation), reads name, exact size and the data-run
+  fragment map, reconstructs the original folder where directory
+  records survive, and labels each candidate High/Medium/Low
+  confidence. Recovery follows the fragment map to a **different
+  drive** and is fsynced and verified on disk at its exact path
+  before success. Resident (in-record) small files, extension
+  records, sparse runs and multi-segment data are handled;
+  NTFS-compressed/encrypted files are listed but refused loudly
+  rather than written as garbage. Fragment maps persist in the
+  session store, so Recovery Results can recover them later.
+  Synthetic proof: fragmented file under a fake ext4 header
+  rebuilt byte-for-byte. Real-partition confirmation is next;
+  nothing guarantees the old metadata survived formatting.
+
 ## [0.1.5] — 2026-12-29
 
 ### Fixed

@@ -115,6 +115,10 @@ class FoundFile:
     # expected size at recovered_path; see app.core.verified_write.
     recovered_path: str | None = None
     verified_bytes: int | None = None
+    # JSON recovery recipe for scans whose data cannot be re-read by
+    # inode alone (v0.1.6 formatted NTFS: fragment map / resident
+    # bytes). Persisted so Recovery Results can recover later.
+    recovery_meta: str | None = None
     id: int | None = None
     session_id: int | None = None
 
@@ -141,6 +145,9 @@ class SessionStore:
         if "verified_bytes" not in cols:
             self._conn.execute(
                 "ALTER TABLE found_files ADD COLUMN verified_bytes INTEGER")
+        if "recovery_meta" not in cols:
+            self._conn.execute(
+                "ALTER TABLE found_files ADD COLUMN recovery_meta TEXT")
         self._conn.commit()
 
     @_locked
@@ -204,12 +211,13 @@ class SessionStore:
         self._conn.executemany(
             "INSERT OR IGNORE INTO found_files"
             " (session_id, path, name, inode, size, is_dir, deleted, status,"
-            " sha256, mtime, recovered_path, verified_bytes)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " sha256, mtime, recovered_path, verified_bytes, recovery_meta)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(session_id, f.path, f.name,
               str(f.inode) if f.inode is not None else None, f.size,
               1 if f.is_dir else 0, 1 if f.deleted else 0, f.status,
-              f.sha256, f.mtime, f.recovered_path, f.verified_bytes)
+              f.sha256, f.mtime, f.recovered_path, f.verified_bytes,
+              f.recovery_meta)
              for f in files],
         )
         added = self._conn.total_changes - before
@@ -227,7 +235,7 @@ class SessionStore:
     def list_found_files(self, session_id: int) -> list[FoundFile]:
         rows = self._conn.execute(
             "SELECT id, session_id, path, name, inode, size, is_dir, deleted,"
-            " status, sha256, mtime, recovered_path, verified_bytes"
+            " status, sha256, mtime, recovered_path, verified_bytes, recovery_meta"
             " FROM found_files WHERE session_id = ? ORDER BY path",
             (session_id,),
         ).fetchall()
@@ -238,7 +246,7 @@ class SessionStore:
                 size=row[5], is_dir=bool(row[6]),
                 deleted=bool(row[7]), status=row[8], sha256=row[9],
                 mtime=row[10], recovered_path=row[11],
-                verified_bytes=row[12],
+                verified_bytes=row[12], recovery_meta=row[13],
             )
             for row in rows
         ]

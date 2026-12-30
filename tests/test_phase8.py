@@ -425,7 +425,7 @@ def test_imaging_page_is_real(qapp):
 
     window = MainWindow()
     try:
-        window.nav.setCurrentRow(5)  # Disk Imaging
+        window.nav.setCurrentRow(6)  # Disk Imaging
         assert isinstance(window.stack.currentWidget(), ImagingPage)
     finally:
         window.close()
